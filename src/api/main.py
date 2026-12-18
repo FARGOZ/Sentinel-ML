@@ -23,8 +23,13 @@ from src.core.config import (
     parse_asset_config_yaml,
 )
 from src.core.database import SessionLocal, get_db, init_db
-from src.ml.predict import predict_single
-from src.ml.preprocess import classify_sensor_quality, normalize_telemetry_dataframe
+from src.ml.drift import evaluate_drift
+from src.ml.predict import load_model_bundle, predict_single
+from src.ml.preprocess import (
+    classify_sensor_quality,
+    normalize_telemetry_dataframe,
+    prepare_ml_dataframe,
+)
 from src.ml.train import register_model_version, train_model
 from src.models.db_models import AnomalyAlert, Asset, ModelVersion, SensorReading
 from src.models.schemas import (
@@ -32,11 +37,13 @@ from src.models.schemas import (
     AlertReviewRequest,
     AssetSummary,
     BatchPredictRequest,
+    DriftReportResponse,
     HealthResponse,
     ModelVersionResponse,
     PredictRequest,
     PredictResponse,
     RootCauseItem,
+    SensorDriftItem,
     TrainResponse,
 )
 
@@ -612,3 +619,70 @@ def list_models(
         )
         for m in models
     ]
+
+
+@app.get("/api/v1/assets/{asset_code}/drift", response_model=DriftReportResponse, tags=["MLOps"])
+def get_asset_drift(
+    asset_code: str,
+    window_hours: int = Query(default=24, ge=1, le=720),
+    db: Session = Depends(get_db),
+) -> DriftReportResponse:
+    """Compute per-sensor PSI and KS-test data drift over the most recent telemetry window."""
+    cfg = get_asset_config_by_code(asset_code)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"Asset config '{asset_code}' not found.")
+
+    asset = db.scalar(select(Asset).where(Asset.code == asset_code))
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"Asset '{asset_code}' not found in database.")
+
+    active_model = _get_active_model(db, asset.id)
+    if active_model is None:
+        raise HTTPException(status_code=404, detail=f"No active trained model found for '{asset_code}'.")
+
+    cached = load_model_bundle(active_model.artifact_path)
+    reference_profile = cached.bundle.get("reference_profile")
+    if not reference_profile:
+        raise HTTPException(
+            status_code=422,
+            detail="Active model predates drift monitoring; retrain to generate reference distribution profile.",
+        )
+
+    latest_ts = db.scalar(
+        select(SensorReading.timestamp)
+        .where(SensorReading.asset_id == asset.id)
+        .order_by(desc(SensorReading.timestamp))
+        .limit(1)
+    )
+    if latest_ts is None:
+        raise HTTPException(status_code=422, detail=f"No telemetry stored for '{asset_code}'.")
+
+    cutoff = latest_ts - timedelta(hours=window_hours)
+    rows = db.execute(
+        select(SensorReading.timestamp, SensorReading.sensor, SensorReading.value)
+        .where(
+            SensorReading.asset_id == asset.id,
+            SensorReading.timestamp >= cutoff,
+        )
+        .order_by(SensorReading.timestamp)
+    ).all()
+
+    long_df = pd.DataFrame(rows, columns=["timestamp", "sensor", "value"])
+    wide = long_df.pivot_table(index="timestamp", columns="sensor", values="value", aggfunc="last").reset_index()
+    wide.columns.name = None
+    for s in cfg.sensor_names:
+        if s not in wide.columns:
+            wide[s] = None
+
+    running_df, _ = prepare_ml_dataframe(wide, cfg)
+    report = evaluate_drift(running_df, reference_profile, cfg)
+
+    return DriftReportResponse(
+        asset_code=asset_code,
+        model_version=active_model.version,
+        window_hours=window_hours,
+        total_running_samples=int(len(running_df)),
+        overall_status=report["overall_status"],
+        retrain_recommended=report["retrain_recommended"],
+        sensors=[SensorDriftItem.model_validate(item) for item in report["sensors"]],
+    )

@@ -39,6 +39,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "tab_monitor": "2. Time-Series & Live Test",
         "tab_explain": "3. SHAP Explainability",
         "tab_alerts": "4. Alert Log & Feedback",
+        "tab_drift": "5. Data Drift Monitor",
+        "drift_header": "Distribution Drift Monitor (PSI & KS-Test)",
+        "drift_window": "Analysis Window (hours)",
+        "drift_retrain_warn": "Severe distribution drift detected. Retraining the model is recommended.",
+        "drift_moderate_info": "Moderate drift detected in one or more sensors. Monitor closely.",
+        "drift_stable_ok": "Telemetry distributions are stable relative to the training baseline.",
+        "drift_no_model": "Train a model first to enable data drift monitoring.",
+        "psi_chart_title": "Population Stability Index (PSI) by Sensor",
         "train_header": "Train Model for",
         "algo_mode": "ML Algorithm Mode",
         "algo_help": "Use isolation_forest without labels, or random_forest when CSV includes true_label (0/1).",
@@ -91,6 +99,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "tab_monitor": "2. Series de Tiempo y Prueba en Vivo",
         "tab_explain": "3. Explicabilidad SHAP",
         "tab_alerts": "4. Bitácora de Alertas y Feedback",
+        "tab_drift": "5. Monitoreo de Data Drift",
+        "drift_header": "Monitoreo de Deriva de Datos (PSI y Test KS)",
+        "drift_window": "Ventana de Análisis (horas)",
+        "drift_retrain_warn": "Deriva severa detectada. Se recomienda reentrenar el modelo.",
+        "drift_moderate_info": "Deriva moderada detectada en uno o más sensores. Vigilar de cerca.",
+        "drift_stable_ok": "Las distribuciones de telemetría son estables respecto al entrenamiento.",
+        "drift_no_model": "Entrena primero un modelo para habilitar el monitoreo de Data Drift.",
+        "psi_chart_title": "Índice de Estabilidad Poblacional (PSI) por Sensor",
         "train_header": "Entrenar Modelo para",
         "algo_mode": "Modo de Algoritmo ML",
         "algo_help": "Usa isolation_forest sin etiquetas, o random_forest si el CSV incluye la columna true_label (0/1).",
@@ -207,8 +223,8 @@ with st.sidebar:
 st.title("Sentinel-ML")
 st.caption(t["subtitle"])
 
-tab_train, tab_monitor, tab_explain, tab_alerts = st.tabs(
-    [t["tab_train"], t["tab_monitor"], t["tab_explain"], t["tab_alerts"]]
+tab_train, tab_monitor, tab_explain, tab_alerts, tab_drift = st.tabs(
+    [t["tab_train"], t["tab_monitor"], t["tab_explain"], t["tab_alerts"], t["tab_drift"]]
 )
 
 # --- TAB 1: CONFIGURATION & TRAINING ---
@@ -451,3 +467,45 @@ with tab_alerts:
                 st.error(f"{t['review_fail']}: {exc}")
     else:
         st.info(t["no_alerts_filter"])
+
+# --- TAB 5: DATA DRIFT MONITOR ---
+with tab_drift:
+    st.subheader(f"{t['drift_header']} — {selected_code}")
+    win_hours = st.select_slider(t["drift_window"], options=[6, 12, 24, 48, 72, 168], value=24)
+    try:
+        drift = api_get(f"/api/v1/assets/{selected_code}/drift", params={"window_hours": win_hours})
+        status = drift["overall_status"]
+        if status == "SEVERE_DRIFT":
+            st.error(f"[{status}] {t['drift_retrain_warn']} (Model: `{drift['model_version']}`, Samples: {drift['total_running_samples']})")
+        elif status == "MODERATE_DRIFT":
+            st.warning(f"[{status}] {t['drift_moderate_info']} (Model: `{drift['model_version']}`, Samples: {drift['total_running_samples']})")
+        else:
+            st.success(f"[{status}] {t['drift_stable_ok']} (Model: `{drift['model_version']}`, Samples: {drift['total_running_samples']})")
+
+        ddf = pd.DataFrame(drift["sensors"])
+        if not ddf.empty:
+            fig_psi = px.bar(
+                ddf,
+                x="sensor",
+                y="psi",
+                color="status",
+                text="psi",
+                title=t["psi_chart_title"],
+                color_discrete_map={
+                    "STABLE": "#10B981",
+                    "MODERATE_DRIFT": "#F59E0B",
+                    "SEVERE_DRIFT": "#EF4444",
+                },
+            )
+            fig_psi.add_hline(y=0.10, line_dash="dash", line_color="orange", annotation_text="Moderate (0.10)")
+            fig_psi.add_hline(y=0.25, line_dash="dash", line_color="red", annotation_text="Severe (0.25)")
+            fig_psi.update_layout(height=320)
+            st.plotly_chart(fig_psi, use_container_width=True)
+            st.dataframe(ddf, use_container_width=True, hide_index=True)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            st.info(t["drift_no_model"])
+        else:
+            st.error(f"Drift check error: {exc.response.text}")
+    except Exception as exc:
+        st.error(f"Drift check failed: {exc}")

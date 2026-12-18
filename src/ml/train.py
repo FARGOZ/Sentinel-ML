@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.config import AssetConfig, get_settings
+from src.ml.drift import build_reference_profile
 from src.ml.features import build_features
 from src.ml.preprocess import prepare_ml_dataframe
 from src.models.db_models import Asset, ModelVersion
@@ -142,6 +143,7 @@ def train_model(
 
     X = feat_df[feature_names].to_numpy(dtype=float)
     baseline_stats = _compute_robust_baseline(clean_df, config)
+    reference_profile = build_reference_profile(clean_df, config)
     metrics: dict[str, Any] = {"preprocessing": prep_stats}
 
     if algorithm == "isolation_forest":
@@ -251,6 +253,7 @@ def train_model(
         "feature_names": feature_names,
         "calibration": calibration,
         "baseline_stats": baseline_stats,
+        "reference_profile": reference_profile,
         "trained_at": trained_at.isoformat(),
     }
     joblib.dump(bundle, artifact_path)

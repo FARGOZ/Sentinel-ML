@@ -187,6 +187,7 @@ model:
 | `GET` | `/api/v1/alerts` | Query alert log by asset, severity, alert type, or review state |
 | `PATCH` | `/api/v1/alerts/{id}/review` | Submit operator verdict (`CONFIRMED_FAULT` / `FALSE_ALARM`) |
 | `GET` | `/api/v1/models` | Inspect versioned model registry and evaluation metrics |
+| `GET` | `/api/v1/assets/{code}/drift` | Compute per-sensor PSI & KS-test data drift vs. training baseline |
 
 <details>
 <summary><b>🧪 Example Online Inference Contract (<code>POST /api/v1/predict</code>)</b></summary>
@@ -229,7 +230,8 @@ Sentinel-ML/
 ├── data/                    # Synthetic & uploaded telemetry folders (gitignored CSVs)
 ├── models/                  # Versioned .joblib artifacts & metadata JSON (gitignored)
 ├── scripts/
-│   └── seed_sensors.py      # Multi-asset realistic telemetry simulator
+│   ├── seed_sensors.py      # Multi-asset realistic telemetry simulator
+│   └── stream_simulator.py  # Real-time IoT HTTP streaming simulator CLI
 ├── src/
 │   ├── core/                # Pydantic v2 YAML config loader + SQLAlchemy (SQLite WAL / PostgreSQL)
 │   ├── models/              # ORM tables & API Pydantic schemas

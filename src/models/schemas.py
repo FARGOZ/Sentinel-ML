@@ -132,3 +132,33 @@ class ModelVersionResponse(BaseModel):
     metrics: dict[str, Any]
     artifact_path: str
     trained_at: datetime
+
+
+DriftStatus = Literal["STABLE", "MODERATE_DRIFT", "SEVERE_DRIFT"]
+
+
+class SensorDriftItem(BaseModel):
+    """Per-sensor PSI and KS-test drift report."""
+
+    sensor: str
+    unit: str
+    sample_count: int
+    psi: float
+    ks_statistic: float
+    ks_pvalue: float
+    baseline_median: float
+    current_median: float
+    median_shift: float
+    status: DriftStatus
+
+
+class DriftReportResponse(BaseModel):
+    """Asset-level data drift monitoring report against the active model baseline."""
+
+    asset_code: str
+    model_version: str
+    window_hours: int
+    total_running_samples: int
+    overall_status: DriftStatus
+    retrain_recommended: bool
+    sensors: list[SensorDriftItem]
