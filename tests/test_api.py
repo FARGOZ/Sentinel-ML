@@ -152,3 +152,33 @@ def test_predict_unknown_asset_returns_404(client) -> None:
         },
     )
     assert resp.status_code == 404
+
+
+def test_retrain_from_db_promotes_new_model_version(client) -> None:
+    test_client, _ = client
+    df = generate_pump_dataset(days=10, seed=12, include_sensor_faults=False)
+    csv_bytes = df.to_csv(index=False).encode("utf-8")
+
+    # Initial ingest & IF train
+    r1 = test_client.post(
+        "/api/v1/train",
+        data={"asset_code": "PUMP-01", "mode": "isolation_forest"},
+        files={"file": ("pump_labeled.csv", csv_bytes, "text/csv")},
+    )
+    assert r1.status_code == 200
+    first_version = r1.json()["version"]
+
+    # Retrain supervised Random Forest directly from stored SQL telemetry
+    r2 = test_client.post("/api/v1/assets/PUMP-01/retrain-from-db", params={"mode": "random_forest"})
+    assert r2.status_code == 200
+    data2 = r2.json()
+    assert data2["algorithm"] == "random_forest"
+    assert data2["version"] != first_version
+    assert "validation_temporal_split" in data2["metrics"]
+
+    # Confirm registry now has 2 versions and only the latest RF version is active
+    models = test_client.get("/api/v1/models", params={"asset_code": "PUMP-01"}).json()
+    assert len(models) == 2
+    active = [m for m in models if m["is_active"]]
+    assert len(active) == 1
+    assert active[0]["version"] == data2["version"]

@@ -361,6 +361,76 @@ async def train_endpoint(
     )
 
 
+@app.post("/api/v1/assets/{asset_code}/retrain-from-db", response_model=TrainResponse, tags=["ML"])
+def retrain_from_db_endpoint(
+    asset_code: str,
+    mode: str | None = Query(default=None, description="Optional override: isolation_forest | random_forest."),
+    db: Session = Depends(get_db),
+) -> TrainResponse:
+    """Retrain and promote a new model version directly from stored SQL telemetry and operator feedback."""
+    cfg = get_asset_config_by_code(asset_code)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"Asset config '{asset_code}' not found.")
+
+    asset = db.scalar(select(Asset).where(Asset.code == asset_code))
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"Asset '{asset_code}' has no stored telemetry yet.")
+
+    rows = db.execute(
+        select(
+            SensorReading.timestamp,
+            SensorReading.sensor,
+            SensorReading.value,
+            SensorReading.true_label,
+        )
+        .where(SensorReading.asset_id == asset.id)
+        .order_by(SensorReading.timestamp)
+    ).all()
+
+    if not rows:
+        raise HTTPException(status_code=422, detail=f"No telemetry stored in database for '{asset_code}'.")
+
+    long_df = pd.DataFrame(rows, columns=["timestamp", "sensor", "value", "true_label"])
+    wide = long_df.pivot_table(index="timestamp", columns="sensor", values="value", aggfunc="last").reset_index()
+    wide.columns.name = None
+
+    labels_by_ts = long_df.groupby("timestamp")["true_label"].max().reset_index()
+    wide = wide.merge(labels_by_ts, on="timestamp", how="left")
+
+    # Fill unlabeled rows as 0 when training supervised Random Forest from sparse operator feedback
+    chosen_mode = mode or cfg.model.mode
+    if chosen_mode == "random_forest" and wide["true_label"].notna().any():
+        if (wide["true_label"] == 1).any() and not (wide["true_label"] == 0).any():
+            wide["true_label"] = wide["true_label"].fillna(0)
+
+    try:
+        normalized = normalize_telemetry_dataframe(wide, cfg)
+        result = train_model(
+            normalized,
+            cfg,
+            models_dir=get_settings().models_dir,
+            mode_override=chosen_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    mv = register_model_version(db, asset, result)
+    return TrainResponse(
+        asset_code=cfg.asset.code,
+        model_id=mv.id,
+        model_name=mv.model_name,
+        algorithm=mv.algorithm,
+        version=mv.version,
+        schema_hash=mv.schema_hash,
+        rows_ingested=result.rows_ingested,
+        training_samples=result.training_samples,
+        feature_count=len(result.feature_names),
+        metrics=result.metrics,
+        artifact_path=mv.artifact_path,
+        trained_at=mv.trained_at,
+    )
+
+
 def _execute_single_prediction(
     req: PredictRequest,
     cfg: AssetConfig,

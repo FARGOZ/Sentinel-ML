@@ -8,7 +8,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from scripts.seed_sensors import generate_pump_dataset
+from scripts.seed_sensors import (
+    generate_cold_room_dataset,
+    generate_pump_dataset,
+    generate_server_dataset,
+)
 from src.core.config import AssetConfig, load_asset_config
 from src.ml.features import build_features
 from src.ml.predict import clear_model_cache, predict_single
@@ -134,3 +138,17 @@ def test_isolation_forest_and_random_forest_training_and_shap(
     val_metrics = res_rf.metrics["validation_temporal_split"]
     assert val_metrics["precision"] >= 0.8
     assert val_metrics["f1_score"] >= 0.6
+
+
+def test_coldroom_and_server_generators_train_cleanly(tmp_path: Path) -> None:
+    cold_cfg = load_asset_config("configs/assets/cold_room.yaml")
+    cold_df = generate_cold_room_dataset(days=7, seed=101, include_sensor_faults=True)
+    res_cold = train_model(cold_df, cold_cfg, models_dir=tmp_path, mode_override="isolation_forest")
+    assert res_cold.training_samples > 100
+    assert res_cold.artifact_path.exists()
+
+    srv_cfg = load_asset_config("configs/assets/homelab_server.yaml")
+    srv_df = generate_server_dataset(days=2, seed=202, include_sensor_faults=True)
+    res_srv = train_model(srv_df, srv_cfg, models_dir=tmp_path, mode_override="isolation_forest")
+    assert res_srv.training_samples > 100
+    assert res_srv.artifact_path.exists()

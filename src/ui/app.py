@@ -45,6 +45,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "upload_csv": "Upload historical telemetry CSV",
         "use_sample": "Use local synthetic sample",
         "train_btn": "Train & Promote Model",
+        "retrain_db_btn": "Retrain from Database (Human-in-the-Loop)",
+        "retrain_db_spinner": "Retraining from stored SQL telemetry and operator feedback...",
         "warn_upload": "Upload a CSV file or select the synthetic sample.",
         "training_spinner": "Ingesting telemetry, computing rolling features, and training model...",
         "train_success": "trained and promoted!",
@@ -95,6 +97,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "upload_csv": "Cargar CSV histórico de telemetría",
         "use_sample": "Usar muestra sintética local",
         "train_btn": "Entrenar y Promover Modelo",
+        "retrain_db_btn": "Reentrenar desde Base de Datos (Human-in-the-Loop)",
+        "retrain_db_spinner": "Reentrenando desde telemetría SQL y feedback del operador...",
         "warn_upload": "Carga un archivo CSV o selecciona la muestra sintética.",
         "training_spinner": "Ingiriendo telemetría, calculando variables temporales y entrenando el modelo...",
         "train_success": "entrenado y promovido correctamente.",
@@ -159,6 +163,16 @@ def api_train(asset_code: str, mode: str, file_name: str, file_bytes: bytes):
         return resp.json()
 
 
+def api_retrain_from_db(asset_code: str, mode: str):
+    with httpx.Client(base_url=API_BASE_URL, timeout=120.0) as client:
+        resp = client.post(
+            f"/api/v1/assets/{asset_code}/retrain-from-db",
+            params={"mode": mode},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+
 # Sidebar: Language selector, API health & asset selection
 with st.sidebar:
     lang_choice = st.radio(
@@ -212,17 +226,24 @@ with tab_train:
         )
         uploaded_csv = st.file_uploader(t["upload_csv"], type=["csv"])
 
+        sample_prefix_map = {
+            "PUMP-01": "pump_01",
+            "COLDROOM-01": "coldroom_01",
+            "SERVER-01": "server_01",
+        }
+        prefix = sample_prefix_map.get(selected_code, selected_code.lower().replace("-", "_"))
         sample_path = (
-            Path("data/synthetic/pump_01_train.csv")
+            Path(f"data/synthetic/{prefix}_train.csv")
             if mode == "isolation_forest"
-            else Path("data/synthetic/pump_01_labeled.csv")
+            else Path(f"data/synthetic/{prefix}_labeled.csv")
         )
         use_sample = st.checkbox(
             f"{t['use_sample']} (`{sample_path.name}`)",
-            value=uploaded_csv is None and selected_code == "PUMP-01" and sample_path.exists(),
+            value=uploaded_csv is None and sample_path.exists(),
         )
 
-        if st.button(t["train_btn"], type="primary"):
+        btn_col1, btn_col2 = st.columns(2)
+        if btn_col1.button(t["train_btn"], type="primary"):
             try:
                 if uploaded_csv is not None:
                     fname, fbytes = uploaded_csv.name, uploaded_csv.getvalue()
@@ -234,6 +255,15 @@ with tab_train:
 
                 with st.spinner(t["training_spinner"]):
                     result = api_train(selected_code, mode, fname, fbytes)
+                st.success(f"`{result['version']}` {t['train_success']}")
+                st.json(result)
+            except Exception as exc:
+                st.error(f"{t['train_fail']}: {exc}")
+
+        if btn_col2.button(t["retrain_db_btn"]):
+            try:
+                with st.spinner(t["retrain_db_spinner"]):
+                    result = api_retrain_from_db(selected_code, mode)
                 st.success(f"`{result['version']}` {t['train_success']}")
                 st.json(result)
             except Exception as exc:
