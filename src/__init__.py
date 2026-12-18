@@ -1,3 +1,3 @@
 """Sentinel-ML: Open-source time-series monitoring and predictive anomaly detection."""
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"

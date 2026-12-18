@@ -26,6 +26,7 @@ from src.core.database import SessionLocal, get_db, init_db
 from src.core.notifications import dispatch_alert_webhook
 from src.core.security import verify_api_key
 from src.ml.drift import evaluate_drift
+from src.ml.health import compute_asset_health_index, estimate_time_to_threshold
 from src.ml.predict import load_model_bundle, predict_single
 from src.ml.preprocess import (
     classify_sensor_quality,
@@ -37,6 +38,7 @@ from src.models.db_models import AnomalyAlert, Asset, ModelVersion, SensorReadin
 from src.models.schemas import (
     AlertResponse,
     AlertReviewRequest,
+    AssetHealthResponse,
     AssetSummary,
     BatchPredictRequest,
     DriftReportResponse,
@@ -46,6 +48,7 @@ from src.models.schemas import (
     PredictResponse,
     RootCauseItem,
     SensorDriftItem,
+    TimeToThresholdItem,
     TrainResponse,
 )
 
@@ -720,3 +723,108 @@ def test_asset_webhook(asset_code: str) -> dict[str, Any]:
         bypass_cooldown=True,
     )
     return {"asset_code": cfg.asset.code, **result}
+
+
+@app.get(
+    "/api/v1/assets/{asset_code}/health-index",
+    response_model=AssetHealthResponse,
+    tags=["MLOps"],
+    dependencies=[Depends(verify_api_key)],
+)
+def get_asset_health_index(
+    asset_code: str,
+    window_hours: int = Query(default=6, ge=1, le=168),
+    db: Session = Depends(get_db),
+) -> AssetHealthResponse:
+    """Compute 0-100% Asset Health Index and linear Time-to-Threshold (RUL proxy) estimates."""
+    cfg = get_asset_config_by_code(asset_code)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"Asset config '{asset_code}' not found.")
+
+    asset = db.scalar(select(Asset).where(Asset.code == asset_code))
+    if asset is None:
+        return AssetHealthResponse(
+            asset_code=asset_code,
+            window_hours=window_hours,
+            health_score=100.0,
+            status="HEALTHY",
+            drift_status=None,
+            recent_alert_count=0,
+            penalties={
+                "sensor_health": 0.0,
+                "hard_thresholds": 0.0,
+                "ml_anomalies": 0.0,
+                "data_drift": 0.0,
+                "trend_urgency": 0.0,
+            },
+            time_to_threshold=[
+                TimeToThresholdItem.model_validate(item)
+                for item in estimate_time_to_threshold(pd.DataFrame(), cfg)
+            ],
+        )
+
+    latest_ts = db.scalar(
+        select(SensorReading.timestamp)
+        .where(SensorReading.asset_id == asset.id)
+        .order_by(desc(SensorReading.timestamp))
+        .limit(1)
+    )
+
+    running_df = pd.DataFrame()
+    recent_alerts: list[dict[str, Any]] = []
+    drift_status: str | None = None
+
+    if latest_ts is not None:
+        cutoff = latest_ts - timedelta(hours=window_hours)
+        rows = db.execute(
+            select(SensorReading.timestamp, SensorReading.sensor, SensorReading.value)
+            .where(SensorReading.asset_id == asset.id, SensorReading.timestamp >= cutoff)
+            .order_by(SensorReading.timestamp)
+        ).all()
+        if rows:
+            long_df = pd.DataFrame(rows, columns=["timestamp", "sensor", "value"])
+            wide = long_df.pivot_table(index="timestamp", columns="sensor", values="value", aggfunc="last").reset_index()
+            wide.columns.name = None
+            for s in cfg.sensor_names:
+                if s not in wide.columns:
+                    wide[s] = None
+            running_df, _ = prepare_ml_dataframe(wide, cfg)
+
+        alert_rows = db.scalars(
+            select(AnomalyAlert).where(
+                AnomalyAlert.asset_id == asset.id,
+                AnomalyAlert.timestamp >= cutoff,
+            )
+        ).all()
+        recent_alerts = [
+            {
+                "alert_type": a.alert_type,
+                "severity": a.severity,
+                "anomaly_score": a.anomaly_score,
+            }
+            for a in alert_rows
+        ]
+
+        active_model = _get_active_model(db, asset.id)
+        if active_model is not None and not running_df.empty:
+            try:
+                cached = load_model_bundle(active_model.artifact_path)
+                ref_profile = cached.bundle.get("reference_profile")
+                if ref_profile:
+                    drift_status = evaluate_drift(running_df, ref_profile, cfg)["overall_status"]
+            except Exception:
+                drift_status = None
+
+    ttt_items = estimate_time_to_threshold(running_df, cfg)
+    summary = compute_asset_health_index(recent_alerts, drift_status, ttt_items)
+
+    return AssetHealthResponse(
+        asset_code=asset_code,
+        window_hours=window_hours,
+        health_score=summary["health_score"],
+        status=summary["status"],
+        drift_status=drift_status,  # type: ignore[arg-type]
+        recent_alert_count=len(recent_alerts),
+        penalties=summary["penalties"],
+        time_to_threshold=[TimeToThresholdItem.model_validate(item) for item in ttt_items],
+    )

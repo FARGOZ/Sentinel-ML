@@ -49,6 +49,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "drift_stable_ok": "Telemetry distributions are stable relative to the training baseline.",
         "drift_no_model": "Train a model first to enable data drift monitoring.",
         "psi_chart_title": "Population Stability Index (PSI) by Sensor",
+        "health_index_title": "Asset Health Index (0-100%)",
+        "ttt_title": "Time-to-Threshold Trend Projections (RUL Proxy)",
         "train_header": "Train Model for",
         "algo_mode": "ML Algorithm Mode",
         "algo_help": "Use isolation_forest without labels, or random_forest when CSV includes true_label (0/1).",
@@ -109,6 +111,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "drift_stable_ok": "Las distribuciones de telemetría son estables respecto al entrenamiento.",
         "drift_no_model": "Entrena primero un modelo para habilitar el monitoreo de Data Drift.",
         "psi_chart_title": "Índice de Estabilidad Poblacional (PSI) por Sensor",
+        "health_index_title": "Índice de Salud del Activo (0-100%)",
+        "ttt_title": "Proyección de Tiempo a Umbral Crítico (RUL Ligero)",
         "train_header": "Entrenar Modelo para",
         "algo_mode": "Modo de Algoritmo ML",
         "algo_help": "Usa isolation_forest sin etiquetas, o random_forest si el CSV incluye la columna true_label (0/1).",
@@ -312,6 +316,45 @@ with tab_train:
 # --- TAB 2: TIME-SERIES MONITORING & LIVE PREDICT ---
 with tab_monitor:
     st.subheader(f"{t['monitor_header']} — {selected_code}")
+
+    # Executive Asset Health Gauge + Time-to-Threshold
+    try:
+        hi = api_get(f"/api/v1/assets/{selected_code}/health-index", params={"window_hours": 6})
+        gcol1, gcol2 = st.columns([1, 2])
+        score = hi["health_score"]
+        bar_color = "#10B981" if score >= 80 else ("#F59E0B" if score >= 55 else ("#F97316" if score >= 30 else "#EF4444"))
+        fig_gauge = go.Figure(
+            go.Indicator(
+                mode="gauge+number",
+                value=score,
+                title={"text": f"{t['health_index_title']}<br><span style='font-size:0.8em'>{hi['status']}</span>"},
+                gauge={
+                    "axis": {"range": [0, 100]},
+                    "bar": {"color": bar_color},
+                    "steps": [
+                        {"range": [0, 30], "color": "#FEE2E2"},
+                        {"range": [30, 55], "color": "#FFEDD5"},
+                        {"range": [55, 80], "color": "#FEF3C7"},
+                        {"range": [80, 100], "color": "#D1FAE5"},
+                    ],
+                },
+            )
+        )
+        fig_gauge.update_layout(height=230, margin={"l": 20, "r": 20, "t": 45, "b": 10})
+        gcol1.plotly_chart(fig_gauge, use_container_width=True)
+
+        with gcol2:
+            st.markdown(f"#### {t['ttt_title']}")
+            ttt_df = pd.DataFrame(hi["time_to_threshold"])
+            if not ttt_df.empty:
+                st.dataframe(
+                    ttt_df[["sensor", "current_value", "unit", "slope_per_hour", "r_squared", "hours_to_critical", "status"]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+    except Exception:
+        pass
+
     readings = api_get(f"/api/v1/assets/{selected_code}/readings", params={"limit": 400})
     alerts = api_get("/api/v1/alerts", params={"asset_code": selected_code, "limit": 200})
 

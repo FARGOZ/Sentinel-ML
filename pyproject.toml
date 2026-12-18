@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sentinel-ml"
-version = "1.2.0"
+version = "1.3.0"
 description = "Open-source, configurable time-series monitoring and predictive anomaly detection platform for sensors and machinery."
 readme = "README.md"
 license = { text = "MIT" }

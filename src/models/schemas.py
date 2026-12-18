@@ -162,3 +162,34 @@ class DriftReportResponse(BaseModel):
     overall_status: DriftStatus
     retrain_recommended: bool
     sensors: list[SensorDriftItem]
+
+
+HealthStatus = Literal["HEALTHY", "DEGRADING", "WARNING", "CRITICAL"]
+TrendStatus = Literal["STABLE", "APPROACHING", "BREACHED"]
+
+
+class TimeToThresholdItem(BaseModel):
+    """Linear drift projection estimating hours until a critical threshold breach."""
+
+    sensor: str
+    unit: str
+    current_value: float | None = None
+    slope_per_hour: float
+    r_squared: float
+    target_threshold: float | None = None
+    threshold_type: str | None = None
+    hours_to_critical: float | None = None
+    status: TrendStatus
+
+
+class AssetHealthResponse(BaseModel):
+    """Executive 0-100% Asset Health Index with penalty breakdown and Time-to-Threshold projections."""
+
+    asset_code: str
+    window_hours: int
+    health_score: float = Field(..., ge=0.0, le=100.0)
+    status: HealthStatus
+    drift_status: DriftStatus | None = None
+    recent_alert_count: int
+    penalties: dict[str, float]
+    time_to_threshold: list[TimeToThresholdItem]

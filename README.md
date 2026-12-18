@@ -189,6 +189,7 @@ model:
 | `PATCH` | `/api/v1/alerts/{id}/review` | Submit operator verdict (`CONFIRMED_FAULT` / `FALSE_ALARM`) |
 | `GET` | `/api/v1/models` | Inspect versioned model registry and evaluation metrics |
 | `GET` | `/api/v1/assets/{code}/drift` | Compute per-sensor PSI & KS-test data drift vs. training baseline |
+| `GET` | `/api/v1/assets/{code}/health-index` | Executive 0–100% Asset Health Index + Time-to-Threshold (RUL proxy) |
 | `POST` | `/api/v1/assets/{code}/test-webhook` | Send a test alert to the configured Discord/Slack/Telegram/generic webhook |
 
 <details>
