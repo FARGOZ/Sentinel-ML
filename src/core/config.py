@@ -157,6 +157,18 @@ class ModelConfig(BaseModel):
     severity_percentiles: SeverityPercentiles = Field(default_factory=SeverityPercentiles)
 
 
+class NotificationConfig(BaseModel):
+    """Optional webhook alerting configuration with anti-flood cooldown."""
+
+    enabled: bool = False
+    provider: Literal["generic", "discord", "slack", "telegram"] = "generic"
+    webhook_url: str | None = None
+    telegram_chat_id: str | None = None
+    min_severity: Literal["LOW", "MEDIUM", "HIGH"] = "MEDIUM"
+    cooldown_seconds: int = Field(default=300, ge=0)
+    timeout_seconds: float = Field(default=5.0, gt=0.0, le=30.0)
+
+
 class AssetConfig(BaseModel):
     """Complete declarative YAML configuration for a single monitored asset."""
 
@@ -166,6 +178,7 @@ class AssetConfig(BaseModel):
     sensors: list[SensorConfig] = Field(..., min_length=1)
     features: FeatureConfig = Field(default_factory=FeatureConfig)
     model: ModelConfig = Field(default_factory=ModelConfig)
+    notifications: NotificationConfig = Field(default_factory=NotificationConfig)
 
     @model_validator(mode="after")
     def validate_sensors_and_references(self) -> AssetConfig:

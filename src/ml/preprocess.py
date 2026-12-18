@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 import numpy as np
@@ -82,7 +83,7 @@ def evaluate_operating_state_series(df: pd.DataFrame, config: AssetConfig) -> pd
     in_grace = np.zeros(len(df), dtype=bool)
 
     timestamps = df["timestamp"]
-    grace_delta = pd.Timedelta(minutes=grace_minutes)
+    grace_delta = timedelta(minutes=int(grace_minutes))
     last_startup_ts: pd.Timestamp | None = None
 
     for i in range(len(df)):

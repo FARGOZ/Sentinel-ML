@@ -57,3 +57,10 @@ model:
     low: 95.0
     medium: 98.0
     high: 99.5
+
+notifications:
+  enabled: false                   # Set true and provide webhook_url (or ${ALERT_WEBHOOK_URL})
+  provider: "generic"              # generic | discord | slack | telegram
+  webhook_url: "${ALERT_WEBHOOK_URL}"
+  min_severity: "MEDIUM"           # LOW | MEDIUM | HIGH
+  cooldown_seconds: 300            # Prevent alarm flooding (5 min cooldown per alert type)

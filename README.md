@@ -5,6 +5,7 @@
 ### Open-Source, YAML-Configurable Time-Series Monitoring & Explainable Predictive Anomaly Detection
 *Plataforma Open-Source Configurable por YAML para Monitoreo de Series de Tiempo y Detección Predictiva Explicable de Anomalías*
 
+[![CI](https://github.com/FARGOZ/Sentinel-ML/actions/workflows/ci.yml/badge.svg)](https://github.com/FARGOZ/Sentinel-ML/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0EA5E9.svg?style=for-the-badge)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -188,6 +189,7 @@ model:
 | `PATCH` | `/api/v1/alerts/{id}/review` | Submit operator verdict (`CONFIRMED_FAULT` / `FALSE_ALARM`) |
 | `GET` | `/api/v1/models` | Inspect versioned model registry and evaluation metrics |
 | `GET` | `/api/v1/assets/{code}/drift` | Compute per-sensor PSI & KS-test data drift vs. training baseline |
+| `POST` | `/api/v1/assets/{code}/test-webhook` | Send a test alert to the configured Discord/Slack/Telegram/generic webhook |
 
 <details>
 <summary><b>🧪 Example Online Inference Contract (<code>POST /api/v1/predict</code>)</b></summary>

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import numpy as np
 import pandas as pd
 
@@ -11,7 +13,7 @@ from src.core.config import AssetConfig
 def _segment_by_gaps(timestamps: pd.Series, max_gap_minutes: int) -> pd.Series:
     """Assign a monotonically increasing segment ID whenever a time gap exceeds max_gap_minutes."""
     deltas = timestamps.diff()
-    new_segment = deltas > pd.Timedelta(minutes=max_gap_minutes)
+    new_segment = deltas > timedelta(minutes=int(max_gap_minutes))
     return new_segment.cumsum()
 
 

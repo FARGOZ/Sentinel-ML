@@ -23,6 +23,7 @@ from src.core.config import (
     parse_asset_config_yaml,
 )
 from src.core.database import SessionLocal, get_db, init_db
+from src.core.notifications import dispatch_alert_webhook
 from src.ml.drift import evaluate_drift
 from src.ml.predict import load_model_bundle, predict_single
 from src.ml.preprocess import (
@@ -482,6 +483,17 @@ def _execute_single_prediction(
         db.refresh(alert)
         alert_id = alert.id
 
+        dispatch_alert_webhook(
+            notif_cfg=cfg.notifications,
+            asset_code=outcome.asset_code,
+            alert_type=outcome.alert_type,
+            severity=outcome.severity,
+            anomaly_score=outcome.anomaly_score,
+            message=outcome.message,
+            root_causes=outcome.root_causes,
+            timestamp_iso=outcome.timestamp.isoformat(),
+        )
+
     return PredictResponse(
         asset_code=outcome.asset_code,
         timestamp=outcome.timestamp,
@@ -686,3 +698,24 @@ def get_asset_drift(
         retrain_recommended=report["retrain_recommended"],
         sensors=[SensorDriftItem.model_validate(item) for item in report["sensors"]],
     )
+
+
+@app.post("/api/v1/assets/{asset_code}/test-webhook", tags=["Alerts"])
+def test_asset_webhook(asset_code: str) -> dict[str, Any]:
+    """Send a synthetic test alert to the configured webhook for this asset (bypasses cooldown)."""
+    cfg = get_asset_config_by_code(asset_code)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"Asset config '{asset_code}' not found.")
+
+    result = dispatch_alert_webhook(
+        notif_cfg=cfg.notifications,
+        asset_code=cfg.asset.code,
+        alert_type="ML_ANOMALY",
+        severity="HIGH",
+        anomaly_score=0.91,
+        message="Test notification triggered via Sentinel-ML API.",
+        root_causes=[{"sensor": cfg.sensor_names[0], "contribution_pct": 100.0}],
+        timestamp_iso=datetime.now(timezone.utc).isoformat(),
+        bypass_cooldown=True,
+    )
+    return {"asset_code": cfg.asset.code, **result}
