@@ -51,6 +51,17 @@ TEXTS: dict[str, dict[str, str]] = {
         "psi_chart_title": "Population Stability Index (PSI) by Sensor",
         "health_index_title": "Asset Health Index (0-100%)",
         "ttt_title": "Time-to-Threshold Trend Projections (RUL Proxy)",
+        "tab_builder": "6. Asset Builder & Report",
+        "report_header": "Executive Shift Report (Print-Ready HTML)",
+        "report_btn": "Generate & Download HTML Report",
+        "builder_header": "No-Code Visual Asset YAML Creator",
+        "builder_code": "Asset Code (e.g. MOTOR-02)",
+        "builder_type": "Equipment Type",
+        "builder_desc": "Description",
+        "builder_interval": "Expected Sampling Interval (sec)",
+        "builder_sensors_hint": "Define your sensors below (min_physical < max_physical):",
+        "builder_create_btn": "Create & Register Asset YAML",
+        "builder_created": "created and registered! Reloading selector...",
         "train_header": "Train Model for",
         "algo_mode": "ML Algorithm Mode",
         "algo_help": "Use isolation_forest without labels, or random_forest when CSV includes true_label (0/1).",
@@ -113,6 +124,17 @@ TEXTS: dict[str, dict[str, str]] = {
         "psi_chart_title": "Índice de Estabilidad Poblacional (PSI) por Sensor",
         "health_index_title": "Índice de Salud del Activo (0-100%)",
         "ttt_title": "Proyección de Tiempo a Umbral Crítico (RUL Ligero)",
+        "tab_builder": "6. Creador de Activos y Reporte",
+        "report_header": "Reporte Ejecutivo de Turno (HTML listo para imprimir/PDF)",
+        "report_btn": "Generar y Descargar Reporte HTML",
+        "builder_header": "Creador Visual de Activos YAML (Sin Código)",
+        "builder_code": "Código de Activo (ej. MOTOR-02)",
+        "builder_type": "Tipo de Equipo",
+        "builder_desc": "Descripción",
+        "builder_interval": "Intervalo de Muestreo Esperado (seg)",
+        "builder_sensors_hint": "Define los sensores abajo (min_physical < max_physical):",
+        "builder_create_btn": "Crear y Registrar Activo YAML",
+        "builder_created": "creado y registrado. Recargando selector...",
         "train_header": "Entrenar Modelo para",
         "algo_mode": "Modo de Algoritmo ML",
         "algo_help": "Usa isolation_forest sin etiquetas, o random_forest si el CSV incluye la columna true_label (0/1).",
@@ -158,6 +180,13 @@ def api_get(path: str, params: dict | None = None):
         resp = client.get(path, params=params)
         resp.raise_for_status()
         return resp.json()
+
+
+def api_get_text(path: str, params: dict | None = None) -> str:
+    with httpx.Client(base_url=API_BASE_URL, headers=API_HEADERS, timeout=30.0) as client:
+        resp = client.get(path, params=params)
+        resp.raise_for_status()
+        return resp.text
 
 
 def api_post_json(path: str, payload: dict):
@@ -229,8 +258,8 @@ with st.sidebar:
 st.title("Sentinel-ML")
 st.caption(t["subtitle"])
 
-tab_train, tab_monitor, tab_explain, tab_alerts, tab_drift = st.tabs(
-    [t["tab_train"], t["tab_monitor"], t["tab_explain"], t["tab_alerts"], t["tab_drift"]]
+tab_train, tab_monitor, tab_explain, tab_alerts, tab_drift, tab_builder = st.tabs(
+    [t["tab_train"], t["tab_monitor"], t["tab_explain"], t["tab_alerts"], t["tab_drift"], t["tab_builder"]]
 )
 
 # --- TAB 1: CONFIGURATION & TRAINING ---
@@ -554,3 +583,77 @@ with tab_drift:
             st.error(f"Drift check error: {exc.response.text}")
     except Exception as exc:
         st.error(f"Drift check failed: {exc}")
+
+# --- TAB 6: NO-CODE ASSET BUILDER & EXECUTIVE REPORT ---
+with tab_builder:
+    st.subheader(f"{t['report_header']} — {selected_code}")
+    rep_win = st.select_slider("Window (hours)", options=[6, 12, 24, 48, 72, 168], value=24, key="rep_win")
+    try:
+        report_html = api_get_text(
+            f"/api/v1/assets/{selected_code}/report",
+            params={"window_hours": rep_win, "lang": lang_choice.lower()},
+        )
+        st.download_button(
+            label=t["report_btn"],
+            data=report_html.encode("utf-8"),
+            file_name=f"sentinel_report_{selected_code}_{lang_choice.lower()}.html",
+            mime="text/html",
+            type="primary",
+        )
+    except Exception as exc:
+        st.error(f"Report generation error: {exc}")
+
+    st.divider()
+    st.subheader(t["builder_header"])
+    bcol1, bcol2, bcol3 = st.columns(3)
+    new_code = bcol1.text_input(t["builder_code"], value="MOTOR-01")
+    new_type = bcol2.text_input(t["builder_type"], value="Electric Induction Motor")
+    new_interval = bcol3.number_input(t["builder_interval"], min_value=5, max_value=3600, value=60)
+    new_desc = st.text_input(t["builder_desc"], value="Monitored industrial motor created via Sentinel-ML UI.")
+
+    st.caption(t["builder_sensors_hint"])
+    default_sensors = pd.DataFrame(
+        [
+            {"name": "temperature", "unit": "C", "min_physical": 0.0, "max_physical": 140.0, "warn_high": 85.0, "crit_high": 100.0},
+            {"name": "current", "unit": "A", "min_physical": 0.0, "max_physical": 100.0, "warn_high": 45.0, "crit_high": 55.0},
+        ]
+    )
+    edited_sensors = st.data_editor(default_sensors, num_rows="dynamic", use_container_width=True)
+
+    if st.button(t["builder_create_btn"]):
+        sensors_payload = []
+        for _, row in edited_sensors.dropna(subset=["name", "unit"]).iterrows():
+            th = {}
+            if pd.notna(row.get("warn_high")):
+                th["warn_high"] = float(row["warn_high"])
+            if pd.notna(row.get("crit_high")):
+                th["crit_high"] = float(row["crit_high"])
+            sensors_payload.append(
+                {
+                    "name": str(row["name"]).strip(),
+                    "unit": str(row["unit"]).strip(),
+                    "physical_range": [float(row["min_physical"]), float(row["max_physical"])],
+                    "flatline_max_repeats": 12,
+                    "hard_thresholds": th,
+                }
+            )
+
+        payload = {
+            "asset": {
+                "code": new_code.strip(),
+                "equipment_type": new_type.strip(),
+                "description": new_desc.strip(),
+            },
+            "sampling": {
+                "expected_interval_seconds": int(new_interval),
+                "max_gap_minutes": 30,
+                "startup_grace_minutes": 5,
+            },
+            "sensors": sensors_payload,
+        }
+        try:
+            created = api_post_json("/api/v1/assets", payload)
+            st.success(f"`{created['code']}` {t['builder_created']}")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Could not create asset: {exc}")

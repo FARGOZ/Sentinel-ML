@@ -180,6 +180,7 @@ model:
 | :--- | :--- | :--- |
 | `GET` | `/api/v1/health` | API status, DB connectivity, configured assets, active models |
 | `GET` | `/api/v1/assets` | List all YAML-configured assets and active model versions |
+| `POST` | `/api/v1/assets` | Validate & save a new asset YAML configuration (No-Code Asset Builder) |
 | `GET` | `/api/v1/assets/{code}/readings` | Fetch recent wide-format telemetry for plotting |
 | `POST` | `/api/v1/train` | Upload historical CSV and train/promote `isolation_forest` or `random_forest` |
 | `POST` | `/api/v1/assets/{code}/retrain-from-db` | Retrain directly from stored SQL telemetry + operator feedback |
@@ -190,6 +191,7 @@ model:
 | `GET` | `/api/v1/models` | Inspect versioned model registry and evaluation metrics |
 | `GET` | `/api/v1/assets/{code}/drift` | Compute per-sensor PSI & KS-test data drift vs. training baseline |
 | `GET` | `/api/v1/assets/{code}/health-index` | Executive 0–100% Asset Health Index + Time-to-Threshold (RUL proxy) |
+| `GET` | `/api/v1/assets/{code}/report` | Download print-ready bilingual (EN/ES) HTML Executive Shift Report |
 | `POST` | `/api/v1/assets/{code}/test-webhook` | Send a test alert to the configured Discord/Slack/Telegram/generic webhook |
 
 <details>

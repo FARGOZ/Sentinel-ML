@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
+import yaml
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import HTMLResponse
 from sqlalchemy import desc, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -24,6 +27,7 @@ from src.core.config import (
 )
 from src.core.database import SessionLocal, get_db, init_db
 from src.core.notifications import dispatch_alert_webhook
+from src.core.reporting import render_executive_report_html
 from src.core.security import verify_api_key
 from src.ml.drift import evaluate_drift
 from src.ml.health import compute_asset_health_index, estimate_time_to_threshold
@@ -271,6 +275,46 @@ def list_assets(db: Session = Depends(get_db)) -> list[AssetSummary]:
             )
         )
     return summaries
+
+
+@app.post(
+    "/api/v1/assets",
+    response_model=AssetSummary,
+    status_code=201,
+    tags=["Assets"],
+    dependencies=[Depends(verify_api_key)],
+)
+def create_asset_config(
+    cfg: AssetConfig,
+    db: Session = Depends(get_db),
+) -> AssetSummary:
+    """Validate and save a new asset YAML configuration (No-Code Asset Builder)."""
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", cfg.asset.code).strip("_").lower()
+    if not slug:
+        raise HTTPException(status_code=422, detail="Asset code must contain alphanumeric characters.")
+
+    config_dir = get_settings().asset_config_dir
+    config_dir.mkdir(parents=True, exist_ok=True)
+    target_path = config_dir / f"{slug}.yaml"
+
+    # Dump validated model cleanly using YAML lists (not Python tuples)
+    raw_dict = json.loads(cfg.model_dump_json())
+    target_path.write_text(yaml.safe_dump(raw_dict, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+    asset = _get_or_create_asset(db, cfg)
+    asset.equipment_type = cfg.asset.equipment_type
+    asset.description = cfg.asset.description
+    db.commit()
+
+    mv = _get_active_model(db, asset.id)
+    return AssetSummary(
+        code=cfg.asset.code,
+        equipment_type=cfg.asset.equipment_type,
+        description=cfg.asset.description,
+        sensors=cfg.sensor_names,
+        model_mode=cfg.model.mode,
+        active_model_version=mv.version if mv else None,
+    )
 
 
 @app.get("/api/v1/assets/{asset_code}/readings", tags=["Assets"], dependencies=[Depends(verify_api_key)])
@@ -828,3 +872,69 @@ def get_asset_health_index(
         penalties=summary["penalties"],
         time_to_threshold=[TimeToThresholdItem.model_validate(item) for item in ttt_items],
     )
+
+
+@app.get(
+    "/api/v1/assets/{asset_code}/report",
+    response_class=HTMLResponse,
+    tags=["MLOps"],
+    dependencies=[Depends(verify_api_key)],
+)
+def get_asset_shift_report(
+    asset_code: str,
+    window_hours: int = Query(default=24, ge=1, le=720),
+    lang: str = Query(default="en", pattern="^(en|es|EN|ES)$"),
+    db: Session = Depends(get_db),
+) -> HTMLResponse:
+    """Generate a print-ready bilingual (EN/ES) HTML Executive Shift Report for an asset."""
+    cfg = get_asset_config_by_code(asset_code)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"Asset config '{asset_code}' not found.")
+
+    health_resp = get_asset_health_index(asset_code=asset_code, window_hours=min(window_hours, 168), db=db)
+
+    asset = db.scalar(select(Asset).where(Asset.code == asset_code))
+    active_ver: str | None = None
+    drift_dict: dict[str, Any] | None = None
+    serialized_alerts: list[dict[str, Any]] = []
+
+    if asset is not None:
+        mv = _get_active_model(db, asset.id)
+        if mv is not None:
+            active_ver = mv.version
+            try:
+                drift_resp = get_asset_drift(asset_code=asset_code, window_hours=window_hours, db=db)
+                drift_dict = drift_resp.model_dump()
+            except HTTPException:
+                drift_dict = None
+
+        alert_rows = db.scalars(
+            select(AnomalyAlert)
+            .where(AnomalyAlert.asset_id == asset.id)
+            .order_by(desc(AnomalyAlert.timestamp))
+            .limit(50)
+        ).all()
+        for a in alert_rows:
+            serialized_alerts.append(
+                {
+                    "timestamp": a.timestamp.isoformat(),
+                    "alert_type": a.alert_type,
+                    "severity": a.severity,
+                    "anomaly_score": a.anomaly_score,
+                    "operator_feedback": a.operator_feedback,
+                    "message": a.message,
+                    "root_causes": json.loads(a.root_causes_json),
+                }
+            )
+
+    html_content = render_executive_report_html(
+        asset_code=cfg.asset.code,
+        equipment_type=cfg.asset.equipment_type,
+        active_model_version=active_ver,
+        window_hours=window_hours,
+        health_data=health_resp.model_dump(),
+        drift_data=drift_dict,
+        alerts=serialized_alerts,
+        lang=lang.lower(),
+    )
+    return HTMLResponse(content=html_content)
