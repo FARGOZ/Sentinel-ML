@@ -32,8 +32,9 @@ models/*.joblib
 models/*.json
 !models/.gitkeep
 
-# Markdown / AI-generated docs & assistant metadata
+# Markdown / AI-generated docs & assistant metadata (keep only root README.md)
 *.md
+!README.md
 .gemini/
 .cursor/
 .copilot/
