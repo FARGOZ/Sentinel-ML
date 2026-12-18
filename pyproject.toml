@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sentinel-ml"
-version = "1.1.0"
+version = "1.2.0"
 description = "Open-source, configurable time-series monitoring and predictive anomaly detection platform for sensors and machinery."
 readme = "README.md"
 license = { text = "MIT" }
@@ -38,6 +38,9 @@ dev = [
 ]
 postgres = [
     "psycopg2-binary>=2.9.9,<3.0.0",
+]
+mqtt = [
+    "paho-mqtt>=2.1.0,<3.0.0",
 ]
 
 [tool.setuptools.packages.find]

@@ -233,7 +233,8 @@ Sentinel-ML/
 ├── models/                  # Versioned .joblib artifacts & metadata JSON (gitignored)
 ├── scripts/
 │   ├── seed_sensors.py      # Multi-asset realistic telemetry simulator
-│   └── stream_simulator.py  # Real-time IoT HTTP streaming simulator CLI
+│   ├── stream_simulator.py  # Real-time IoT HTTP streaming simulator CLI
+│   └── mqtt_bridge.py       # Optional MQTT-to-API bridge (ESP32 / Home Assistant / PLC)
 ├── src/
 │   ├── core/                # Pydantic v2 YAML config loader + SQLAlchemy (SQLite WAL / PostgreSQL)
 │   ├── models/              # ORM tables & API Pydantic schemas
@@ -252,6 +253,17 @@ Run the full automated test suite:
 
 ```bash
 pytest -v
+```
+
+#### Optional: MQTT Bridge & API Key Protection
+
+```bash
+# Protect API endpoints in production (optional; disabled by default locally)
+export API_KEY="your-secret-key"
+
+# Bridge any MQTT broker (ESP32, Raspberry Pi, Home Assistant) -> POST /api/v1/predict
+pip install paho-mqtt
+python scripts/mqtt_bridge.py --broker localhost --topic "sentinel/+/telemetry"
 ```
 
 ---

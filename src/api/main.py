@@ -24,6 +24,7 @@ from src.core.config import (
 )
 from src.core.database import SessionLocal, get_db, init_db
 from src.core.notifications import dispatch_alert_webhook
+from src.core.security import verify_api_key
 from src.ml.drift import evaluate_drift
 from src.ml.predict import load_model_bundle, predict_single
 from src.ml.preprocess import (
@@ -244,7 +245,7 @@ def health_check(db: Session = Depends(get_db)) -> HealthResponse:
     )
 
 
-@app.get("/api/v1/assets", response_model=list[AssetSummary], tags=["Assets"])
+@app.get("/api/v1/assets", response_model=list[AssetSummary], tags=["Assets"], dependencies=[Depends(verify_api_key)])
 def list_assets(db: Session = Depends(get_db)) -> list[AssetSummary]:
     """List all YAML-configured assets and their currently active model versions."""
     configs = load_all_asset_configs()
@@ -269,7 +270,7 @@ def list_assets(db: Session = Depends(get_db)) -> list[AssetSummary]:
     return summaries
 
 
-@app.get("/api/v1/assets/{asset_code}/readings", tags=["Assets"])
+@app.get("/api/v1/assets/{asset_code}/readings", tags=["Assets"], dependencies=[Depends(verify_api_key)])
 def get_asset_readings(
     asset_code: str,
     limit: int = Query(default=500, ge=1, le=5000),
@@ -310,7 +311,7 @@ def get_asset_readings(
     return [by_ts[k] for k in sorted(by_ts.keys())]
 
 
-@app.post("/api/v1/train", response_model=TrainResponse, tags=["ML"])
+@app.post("/api/v1/train", response_model=TrainResponse, tags=["ML"], dependencies=[Depends(verify_api_key)])
 async def train_endpoint(
     file: UploadFile = File(..., description="Historical telemetry CSV file."),
     asset_code: str | None = Form(default=None, description="Configured asset code (e.g. PUMP-01)."),
@@ -369,7 +370,7 @@ async def train_endpoint(
     )
 
 
-@app.post("/api/v1/assets/{asset_code}/retrain-from-db", response_model=TrainResponse, tags=["ML"])
+@app.post("/api/v1/assets/{asset_code}/retrain-from-db", response_model=TrainResponse, tags=["ML"], dependencies=[Depends(verify_api_key)])
 def retrain_from_db_endpoint(
     asset_code: str,
     mode: str | None = Query(default=None, description="Optional override: isolation_forest | random_forest."),
@@ -509,7 +510,7 @@ def _execute_single_prediction(
     )
 
 
-@app.post("/api/v1/predict", response_model=PredictResponse, tags=["ML"])
+@app.post("/api/v1/predict", response_model=PredictResponse, tags=["ML"], dependencies=[Depends(verify_api_key)])
 def predict_endpoint(req: PredictRequest, db: Session = Depends(get_db)) -> PredictResponse:
     """Evaluate a single timestamped telemetry reading using 2-layer detection + SHAP explainability."""
     cfg = get_asset_config_by_code(req.asset_code)
@@ -521,7 +522,7 @@ def predict_endpoint(req: PredictRequest, db: Session = Depends(get_db)) -> Pred
     return _execute_single_prediction(req, cfg, asset, active_model, db)
 
 
-@app.post("/api/v1/predict/batch", response_model=list[PredictResponse], tags=["ML"])
+@app.post("/api/v1/predict/batch", response_model=list[PredictResponse], tags=["ML"], dependencies=[Depends(verify_api_key)])
 def predict_batch_endpoint(req: BatchPredictRequest, db: Session = Depends(get_db)) -> list[PredictResponse]:
     """Evaluate a chronological batch of telemetry readings for one asset."""
     cfg = get_asset_config_by_code(req.asset_code)
@@ -534,7 +535,7 @@ def predict_batch_endpoint(req: BatchPredictRequest, db: Session = Depends(get_d
     return [_execute_single_prediction(item, cfg, asset, active_model, db) for item in ordered]
 
 
-@app.get("/api/v1/alerts", response_model=list[AlertResponse], tags=["Alerts"])
+@app.get("/api/v1/alerts", response_model=list[AlertResponse], tags=["Alerts"], dependencies=[Depends(verify_api_key)])
 def list_alerts(
     asset_code: str | None = Query(default=None),
     severity: str | None = Query(default=None),
@@ -567,7 +568,7 @@ def list_alerts(
     return results
 
 
-@app.patch("/api/v1/alerts/{alert_id}/review", response_model=AlertResponse, tags=["Alerts"])
+@app.patch("/api/v1/alerts/{alert_id}/review", response_model=AlertResponse, tags=["Alerts"], dependencies=[Depends(verify_api_key)])
 def review_alert(
     alert_id: int,
     payload: AlertReviewRequest,
@@ -602,7 +603,7 @@ def review_alert(
     )
 
 
-@app.get("/api/v1/models", response_model=list[ModelVersionResponse], tags=["MLOps"])
+@app.get("/api/v1/models", response_model=list[ModelVersionResponse], tags=["MLOps"], dependencies=[Depends(verify_api_key)])
 def list_models(
     asset_code: str | None = Query(default=None),
     db: Session = Depends(get_db),
@@ -633,7 +634,7 @@ def list_models(
     ]
 
 
-@app.get("/api/v1/assets/{asset_code}/drift", response_model=DriftReportResponse, tags=["MLOps"])
+@app.get("/api/v1/assets/{asset_code}/drift", response_model=DriftReportResponse, tags=["MLOps"], dependencies=[Depends(verify_api_key)])
 def get_asset_drift(
     asset_code: str,
     window_hours: int = Query(default=24, ge=1, le=720),
@@ -700,7 +701,7 @@ def get_asset_drift(
     )
 
 
-@app.post("/api/v1/assets/{asset_code}/test-webhook", tags=["Alerts"])
+@app.post("/api/v1/assets/{asset_code}/test-webhook", tags=["Alerts"], dependencies=[Depends(verify_api_key)])
 def test_asset_webhook(asset_code: str) -> dict[str, Any]:
     """Send a synthetic test alert to the configured webhook for this asset (bypasses cooldown)."""
     cfg = get_asset_config_by_code(asset_code)

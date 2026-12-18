@@ -29,6 +29,7 @@ class AppSettings(BaseSettings):
     api_port: int = Field(default=8000, alias="API_PORT")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     api_base_url: str = Field(default="http://localhost:8000", alias="API_BASE_URL")
+    api_key: str | None = Field(default=None, alias="API_KEY")
 
 
 class AssetIdentity(BaseModel):

@@ -16,6 +16,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
+API_KEY = os.getenv("API_KEY", "").strip()
+API_HEADERS = {"X-API-Key": API_KEY} if API_KEY else {}
 
 st.set_page_config(
     page_title="Sentinel-ML | Predictive Anomaly Monitoring",
@@ -148,28 +150,28 @@ TEXTS: dict[str, dict[str, str]] = {
 
 
 def api_get(path: str, params: dict | None = None):
-    with httpx.Client(base_url=API_BASE_URL, timeout=30.0) as client:
+    with httpx.Client(base_url=API_BASE_URL, headers=API_HEADERS, timeout=30.0) as client:
         resp = client.get(path, params=params)
         resp.raise_for_status()
         return resp.json()
 
 
 def api_post_json(path: str, payload: dict):
-    with httpx.Client(base_url=API_BASE_URL, timeout=30.0) as client:
+    with httpx.Client(base_url=API_BASE_URL, headers=API_HEADERS, timeout=30.0) as client:
         resp = client.post(path, json=payload)
         resp.raise_for_status()
         return resp.json()
 
 
 def api_patch_json(path: str, payload: dict):
-    with httpx.Client(base_url=API_BASE_URL, timeout=30.0) as client:
+    with httpx.Client(base_url=API_BASE_URL, headers=API_HEADERS, timeout=30.0) as client:
         resp = client.patch(path, json=payload)
         resp.raise_for_status()
         return resp.json()
 
 
 def api_train(asset_code: str, mode: str, file_name: str, file_bytes: bytes):
-    with httpx.Client(base_url=API_BASE_URL, timeout=120.0) as client:
+    with httpx.Client(base_url=API_BASE_URL, headers=API_HEADERS, timeout=120.0) as client:
         resp = client.post(
             "/api/v1/train",
             data={"asset_code": asset_code, "mode": mode},
@@ -180,7 +182,7 @@ def api_train(asset_code: str, mode: str, file_name: str, file_bytes: bytes):
 
 
 def api_retrain_from_db(asset_code: str, mode: str):
-    with httpx.Client(base_url=API_BASE_URL, timeout=120.0) as client:
+    with httpx.Client(base_url=API_BASE_URL, headers=API_HEADERS, timeout=120.0) as client:
         resp = client.post(
             f"/api/v1/assets/{asset_code}/retrain-from-db",
             params={"mode": mode},
