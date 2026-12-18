@@ -1,0 +1,56 @@
+# Sentinel-ML Asset Configuration: Homelab / Edge Server
+# Monitors CPU temperature, CPU utilization, and cooling fan RPM.
+
+asset:
+  code: "SERVER-01"
+  equipment_type: "Linux Compute Node"
+  description: "24/7 edge or homelab server telemetry collected every 1 minute."
+
+sampling:
+  expected_interval_seconds: 60
+  max_gap_minutes: 10
+  startup_grace_minutes: 5
+
+operating_state:
+  running_condition:
+    sensor: "fan_rpm"
+    operator: ">"
+    value: 100.0
+
+sensors:
+  - name: "cpu_temp"
+    unit: "C"
+    physical_range: [0.0, 120.0]
+    flatline_max_repeats: 20
+    hard_thresholds:
+      warn_high: 82.0
+      crit_high: 95.0
+
+  - name: "cpu_load"
+    unit: "%"
+    physical_range: [0.0, 100.0]
+    flatline_max_repeats: 20
+    hard_thresholds:
+      warn_high: 90.0
+
+  - name: "fan_rpm"
+    unit: "rpm"
+    physical_range: [0.0, 8000.0]
+    flatline_max_repeats: 20
+    hard_thresholds:
+      crit_low: 400.0
+
+features:
+  short_window_minutes: 15
+  long_window_minutes: 120
+  min_samples_in_window: 8
+
+model:
+  mode: "isolation_forest"
+  contamination: 0.02
+  n_estimators: 200
+  random_state: 42
+  severity_percentiles:
+    low: 95.0
+    medium: 98.0
+    high: 99.5

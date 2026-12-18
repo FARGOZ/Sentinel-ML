@@ -1,0 +1,58 @@
+# Sentinel-ML Asset Configuration: Cold Storage Room
+# Monitors chamber temperature, relative humidity, and compressor current.
+
+asset:
+  code: "COLDROOM-01"
+  equipment_type: "Industrial Cold Room"
+  description: "Refrigerated storage chamber with cyclic compressor operation."
+
+sampling:
+  expected_interval_seconds: 300
+  max_gap_minutes: 30
+  startup_grace_minutes: 10
+
+operating_state:
+  running_condition:
+    sensor: "compressor_current"
+    operator: ">"
+    value: 1.0                     # Compressor active when current > 1.0 A
+
+sensors:
+  - name: "temperature"
+    unit: "C"
+    physical_range: [-40.0, 50.0]
+    flatline_max_repeats: 15
+    hard_thresholds:
+      warn_high: 6.0
+      crit_high: 10.0
+      crit_low: -5.0
+
+  - name: "humidity"
+    unit: "%"
+    physical_range: [0.0, 100.0]
+    flatline_max_repeats: 15
+    hard_thresholds:
+      warn_high: 92.0
+
+  - name: "compressor_current"
+    unit: "A"
+    physical_range: [0.0, 60.0]
+    flatline_max_repeats: 12
+    hard_thresholds:
+      warn_high: 18.0
+      crit_high: 24.0
+
+features:
+  short_window_minutes: 60
+  long_window_minutes: 360
+  min_samples_in_window: 6
+
+model:
+  mode: "isolation_forest"
+  contamination: 0.02
+  n_estimators: 200
+  random_state: 42
+  severity_percentiles:
+    low: 95.0
+    medium: 98.0
+    high: 99.5

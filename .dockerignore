@@ -1,0 +1,13 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+.env
+*.db
+*.db-shm
+*.db-wal
+data/uploads/*
+models/*.joblib
+models/*.json

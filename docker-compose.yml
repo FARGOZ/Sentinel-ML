@@ -1,0 +1,31 @@
+services:
+  api:
+    build: .
+    container_name: sentinel-ml-api
+    command: ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: sqlite:////app/data/sentinel.db
+      ASSET_CONFIG_DIR: /app/configs/assets
+      MODELS_DIR: /app/models
+      DATA_DIR: /app/data
+    volumes:
+      - ./configs:/app/configs
+      - ./data:/app/data
+      - ./models:/app/models
+    restart: unless-stopped
+
+  ui:
+    build: .
+    container_name: sentinel-ml-ui
+    command: ["streamlit", "run", "src/ui/app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
+    ports:
+      - "8501:8501"
+    environment:
+      API_BASE_URL: http://api:8000
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      - api
+    restart: unless-stopped

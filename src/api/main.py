@@ -1,0 +1,544 @@
+"""Sentinel-ML FastAPI REST API — sole owner of SQL persistence and the 2-layer ML engine."""
+
+from __future__ import annotations
+
+import io
+import json
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pandas as pd
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from sqlalchemy import desc, select, text
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
+
+from src import __version__
+from src.core.config import (
+    AssetConfig,
+    get_asset_config_by_code,
+    get_settings,
+    load_all_asset_configs,
+    parse_asset_config_yaml,
+)
+from src.core.database import SessionLocal, get_db, init_db
+from src.ml.predict import predict_single
+from src.ml.preprocess import classify_sensor_quality, normalize_telemetry_dataframe
+from src.ml.train import register_model_version, train_model
+from src.models.db_models import AnomalyAlert, Asset, ModelVersion, SensorReading
+from src.models.schemas import (
+    AlertResponse,
+    AlertReviewRequest,
+    AssetSummary,
+    BatchPredictRequest,
+    HealthResponse,
+    ModelVersionResponse,
+    PredictRequest,
+    PredictResponse,
+    RootCauseItem,
+    TrainResponse,
+)
+
+
+def _sync_configured_assets(db: Session) -> None:
+    """Ensure every YAML asset in configs/assets/ has a corresponding row in the assets table."""
+    configs = load_all_asset_configs()
+    for code, cfg in configs.items():
+        existing = db.scalar(select(Asset).where(Asset.code == code))
+        if existing is None:
+            db.add(
+                Asset(
+                    code=cfg.asset.code,
+                    equipment_type=cfg.asset.equipment_type,
+                    description=cfg.asset.description,
+                    is_active=True,
+                )
+            )
+    db.commit()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    with SessionLocal() as db:
+        _sync_configured_assets(db)
+    yield
+
+
+app = FastAPI(
+    title="Sentinel-ML API",
+    description="Open-source, YAML-configurable time-series monitoring and predictive anomaly detection API.",
+    version=__version__,
+    lifespan=lifespan,
+)
+
+
+def _get_or_create_asset(db: Session, cfg: AssetConfig) -> Asset:
+    asset = db.scalar(select(Asset).where(Asset.code == cfg.asset.code))
+    if asset is None:
+        asset = Asset(
+            code=cfg.asset.code,
+            equipment_type=cfg.asset.equipment_type,
+            description=cfg.asset.description,
+            is_active=True,
+        )
+        db.add(asset)
+        db.commit()
+        db.refresh(asset)
+    return asset
+
+
+def _get_active_model(db: Session, asset_id: int) -> ModelVersion | None:
+    return db.scalar(
+        select(ModelVersion)
+        .where(ModelVersion.asset_id == asset_id, ModelVersion.is_active.is_(True))
+        .order_by(desc(ModelVersion.trained_at))
+    )
+
+
+def _persist_wide_dataframe(db: Session, asset: Asset, df: pd.DataFrame, cfg: AssetConfig) -> int:
+    """Persist normalized wide sensor DataFrame into sensor_readings ignoring exact duplicates."""
+    sensor_map = {s.name: s for s in cfg.sensors}
+    rows_to_insert: list[dict[str, Any]] = []
+    has_label = "true_label" in df.columns
+
+    for rec in df.to_dict(orient="records"):
+        ts = pd.Timestamp(rec["timestamp"]).to_pydatetime()
+        label_val = int(rec["true_label"]) if has_label and pd.notna(rec["true_label"]) else None
+        for sensor_name, sensor_cfg in sensor_map.items():
+            raw_val = rec.get(sensor_name)
+            val = None if pd.isna(raw_val) else float(raw_val)
+            rows_to_insert.append(
+                {
+                    "asset_id": asset.id,
+                    "timestamp": ts,
+                    "sensor": sensor_name,
+                    "value": val,
+                    "unit": sensor_cfg.unit,
+                    "true_label": label_val,
+                    "quality_flag": classify_sensor_quality(val, sensor_cfg),
+                }
+            )
+
+    if not rows_to_insert:
+        return 0
+
+    dialect = db.bind.dialect.name if db.bind is not None else "sqlite"
+    if dialect == "sqlite":
+        # Batch insert with ON CONFLICT DO NOTHING for speed and idempotency
+        chunk_size = 1000
+        for i in range(0, len(rows_to_insert), chunk_size):
+            stmt = sqlite_insert(SensorReading).values(rows_to_insert[i : i + chunk_size])
+            stmt = stmt.on_conflict_do_nothing(index_elements=["asset_id", "timestamp", "sensor"])
+            db.execute(stmt)
+        db.commit()
+    else:
+        for row in rows_to_insert:
+            exists = db.scalar(
+                select(SensorReading.id).where(
+                    SensorReading.asset_id == row["asset_id"],
+                    SensorReading.timestamp == row["timestamp"],
+                    SensorReading.sensor == row["sensor"],
+                )
+            )
+            if exists is None:
+                db.add(SensorReading(**row))
+        db.commit()
+
+    return len(df)
+
+
+def _fetch_recent_window_df(
+    db: Session,
+    asset_id: int,
+    reference_ts: datetime,
+    cfg: AssetConfig,
+) -> pd.DataFrame:
+    """Fetch recent sensor readings from SQL pivoted wide for rolling feature computation."""
+    ref_utc = pd.Timestamp(reference_ts)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.tz_localize("UTC")
+    else:
+        ref_utc = ref_utc.tz_convert("UTC")
+
+    lookback_min = max(
+        cfg.features.long_window_minutes or cfg.features.short_window_minutes,
+        cfg.sampling.startup_grace_minutes,
+        cfg.sampling.max_gap_minutes,
+    ) * 2
+    cutoff = (ref_utc - timedelta(minutes=lookback_min)).to_pydatetime()
+
+    rows = db.execute(
+        select(SensorReading.timestamp, SensorReading.sensor, SensorReading.value)
+        .where(
+            SensorReading.asset_id == asset_id,
+            SensorReading.timestamp >= cutoff,
+            SensorReading.timestamp < ref_utc.to_pydatetime(),
+        )
+        .order_by(SensorReading.timestamp)
+    ).all()
+
+    if not rows:
+        return pd.DataFrame()
+
+    long_df = pd.DataFrame(rows, columns=["timestamp", "sensor", "value"])
+    wide = long_df.pivot_table(index="timestamp", columns="sensor", values="value", aggfunc="last").reset_index()
+    wide.columns.name = None
+    for sensor in cfg.sensor_names:
+        if sensor not in wide.columns:
+            wide[sensor] = None
+    return wide.sort_values("timestamp").reset_index(drop=True)
+
+
+def _serialize_alert(alert: AnomalyAlert, asset_code: str, model_version: str | None) -> AlertResponse:
+    causes = [RootCauseItem.model_validate(item) for item in json.loads(alert.root_causes_json)]
+    return AlertResponse(
+        id=alert.id,
+        asset_code=asset_code,
+        model_version=model_version,
+        timestamp=alert.timestamp,
+        alert_type=alert.alert_type,  # type: ignore[arg-type]
+        anomaly_score=alert.anomaly_score,
+        severity=alert.severity,  # type: ignore[arg-type]
+        message=alert.message,
+        root_causes=causes,
+        reviewed=alert.reviewed,
+        operator_feedback=alert.operator_feedback,  # type: ignore[arg-type]
+        created_at=alert.created_at,
+    )
+
+
+@app.get("/api/v1/health", response_model=HealthResponse, tags=["System"])
+def health_check(db: Session = Depends(get_db)) -> HealthResponse:
+    """Verify API availability, database connectivity, and active model per asset."""
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+
+    configs = load_all_asset_configs()
+    active_models: dict[str, str] = {}
+    if db_ok:
+        assets = db.scalars(select(Asset)).all()
+        for asset in assets:
+            mv = _get_active_model(db, asset.id)
+            if mv is not None:
+                active_models[asset.code] = mv.version
+
+    return HealthResponse(
+        status="ok",
+        version=__version__,
+        database_connected=db_ok,
+        configured_assets=sorted(configs.keys()),
+        active_models=active_models,
+    )
+
+
+@app.get("/api/v1/assets", response_model=list[AssetSummary], tags=["Assets"])
+def list_assets(db: Session = Depends(get_db)) -> list[AssetSummary]:
+    """List all YAML-configured assets and their currently active model versions."""
+    configs = load_all_asset_configs()
+    summaries: list[AssetSummary] = []
+    for code, cfg in sorted(configs.items()):
+        asset = db.scalar(select(Asset).where(Asset.code == code))
+        active_ver = None
+        if asset is not None:
+            mv = _get_active_model(db, asset.id)
+            if mv is not None:
+                active_ver = mv.version
+        summaries.append(
+            AssetSummary(
+                code=cfg.asset.code,
+                equipment_type=cfg.asset.equipment_type,
+                description=cfg.asset.description,
+                sensors=cfg.sensor_names,
+                model_mode=cfg.model.mode,
+                active_model_version=active_ver,
+            )
+        )
+    return summaries
+
+
+@app.get("/api/v1/assets/{asset_code}/readings", tags=["Assets"])
+def get_asset_readings(
+    asset_code: str,
+    limit: int = Query(default=500, ge=1, le=5000),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Return recent sensor readings in wide JSON format for interactive dashboard plotting."""
+    asset = db.scalar(select(Asset).where(Asset.code == asset_code))
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"Asset '{asset_code}' not found.")
+
+    ts_subq = (
+        select(SensorReading.timestamp)
+        .where(SensorReading.asset_id == asset.id)
+        .distinct()
+        .order_by(desc(SensorReading.timestamp))
+        .limit(limit)
+        .subquery()
+    )
+    rows = db.execute(
+        select(SensorReading.timestamp, SensorReading.sensor, SensorReading.value, SensorReading.quality_flag)
+        .where(
+            SensorReading.asset_id == asset.id,
+            SensorReading.timestamp.in_(select(ts_subq.c.timestamp)),
+        )
+        .order_by(SensorReading.timestamp)
+    ).all()
+
+    if not rows:
+        return []
+
+    by_ts: dict[datetime, dict[str, Any]] = {}
+    for ts, sensor, val, qflag in rows:
+        rec = by_ts.setdefault(ts, {"timestamp": ts.isoformat(), "quality_flag": "OK"})
+        rec[sensor] = val
+        if qflag != "OK":
+            rec["quality_flag"] = qflag
+
+    return [by_ts[k] for k in sorted(by_ts.keys())]
+
+
+@app.post("/api/v1/train", response_model=TrainResponse, tags=["ML"])
+async def train_endpoint(
+    file: UploadFile = File(..., description="Historical telemetry CSV file."),
+    asset_code: str | None = Form(default=None, description="Configured asset code (e.g. PUMP-01)."),
+    mode: str | None = Form(default=None, description="Optional override: isolation_forest | random_forest."),
+    config_yaml: UploadFile | None = File(default=None, description="Optional custom asset YAML."),
+    db: Session = Depends(get_db),
+) -> TrainResponse:
+    """Ingest a historical CSV, train a new model version (IF or RF), and promote it as active."""
+    if config_yaml is not None:
+        raw_yaml = (await config_yaml.read()).decode("utf-8")
+        try:
+            cfg = parse_asset_config_yaml(raw_yaml)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid YAML configuration: {exc}") from exc
+    elif asset_code:
+        cfg = get_asset_config_by_code(asset_code)
+        if cfg is None:
+            raise HTTPException(status_code=404, detail=f"Asset config '{asset_code}' not found.")
+    else:
+        raise HTTPException(status_code=422, detail="Provide either 'asset_code' or 'config_yaml'.")
+
+    raw_csv = await file.read()
+    try:
+        df = pd.read_csv(io.BytesIO(raw_csv))
+        normalized = normalize_telemetry_dataframe(df, cfg)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid telemetry CSV: {exc}") from exc
+
+    asset = _get_or_create_asset(db, cfg)
+    _persist_wide_dataframe(db, asset, normalized, cfg)
+
+    try:
+        result = train_model(
+            normalized,
+            cfg,
+            models_dir=get_settings().models_dir,
+            mode_override=mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    mv = register_model_version(db, asset, result)
+    return TrainResponse(
+        asset_code=cfg.asset.code,
+        model_id=mv.id,
+        model_name=mv.model_name,
+        algorithm=mv.algorithm,
+        version=mv.version,
+        schema_hash=mv.schema_hash,
+        rows_ingested=result.rows_ingested,
+        training_samples=result.training_samples,
+        feature_count=len(result.feature_names),
+        metrics=result.metrics,
+        artifact_path=mv.artifact_path,
+        trained_at=mv.trained_at,
+    )
+
+
+def _execute_single_prediction(
+    req: PredictRequest,
+    cfg: AssetConfig,
+    asset: Asset,
+    active_model: ModelVersion | None,
+    db: Session,
+) -> PredictResponse:
+    recent_df = _fetch_recent_window_df(db, asset.id, req.timestamp, cfg)
+
+    if req.persist:
+        row_dict = {"timestamp": req.timestamp, **{s: req.readings.get(s) for s in cfg.sensor_names}}
+        single_df = normalize_telemetry_dataframe(pd.DataFrame([row_dict]), cfg)
+        _persist_wide_dataframe(db, asset, single_df, cfg)
+
+    try:
+        outcome = predict_single(
+            timestamp=req.timestamp,
+            readings=req.readings,
+            recent_history=recent_df,
+            config=cfg,
+            artifact_path=active_model.artifact_path if active_model else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    alert_id: int | None = None
+    if outcome.is_anomaly and outcome.alert_type and outcome.severity:
+        alert = AnomalyAlert(
+            asset_id=asset.id,
+            model_id=active_model.id if (active_model and outcome.alert_type == "ML_ANOMALY") else None,
+            timestamp=outcome.timestamp,
+            alert_type=outcome.alert_type,
+            anomaly_score=outcome.anomaly_score,
+            severity=outcome.severity,
+            message=outcome.message,
+            root_causes_json=json.dumps(outcome.root_causes),
+            reviewed=False,
+            operator_feedback="PENDING",
+        )
+        db.add(alert)
+        db.commit()
+        db.refresh(alert)
+        alert_id = alert.id
+
+    return PredictResponse(
+        asset_code=outcome.asset_code,
+        timestamp=outcome.timestamp,
+        status=outcome.status,  # type: ignore[arg-type]
+        model_version=outcome.model_version,
+        is_anomaly=outcome.is_anomaly,
+        alert_type=outcome.alert_type,  # type: ignore[arg-type]
+        anomaly_score=outcome.anomaly_score,
+        severity=outcome.severity,  # type: ignore[arg-type]
+        message=outcome.message,
+        root_causes=[RootCauseItem.model_validate(rc) for rc in outcome.root_causes],
+        alert_id=alert_id,
+    )
+
+
+@app.post("/api/v1/predict", response_model=PredictResponse, tags=["ML"])
+def predict_endpoint(req: PredictRequest, db: Session = Depends(get_db)) -> PredictResponse:
+    """Evaluate a single timestamped telemetry reading using 2-layer detection + SHAP explainability."""
+    cfg = get_asset_config_by_code(req.asset_code)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"Asset config '{req.asset_code}' not found.")
+
+    asset = _get_or_create_asset(db, cfg)
+    active_model = _get_active_model(db, asset.id)
+    return _execute_single_prediction(req, cfg, asset, active_model, db)
+
+
+@app.post("/api/v1/predict/batch", response_model=list[PredictResponse], tags=["ML"])
+def predict_batch_endpoint(req: BatchPredictRequest, db: Session = Depends(get_db)) -> list[PredictResponse]:
+    """Evaluate a chronological batch of telemetry readings for one asset."""
+    cfg = get_asset_config_by_code(req.asset_code)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"Asset config '{req.asset_code}' not found.")
+
+    asset = _get_or_create_asset(db, cfg)
+    active_model = _get_active_model(db, asset.id)
+    ordered = sorted(req.records, key=lambda r: r.timestamp)
+    return [_execute_single_prediction(item, cfg, asset, active_model, db) for item in ordered]
+
+
+@app.get("/api/v1/alerts", response_model=list[AlertResponse], tags=["Alerts"])
+def list_alerts(
+    asset_code: str | None = Query(default=None),
+    severity: str | None = Query(default=None),
+    alert_type: str | None = Query(default=None),
+    reviewed: bool | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> list[AlertResponse]:
+    """List recorded alerts with optional filtering by asset, severity, type, and review status."""
+    stmt = select(AnomalyAlert).order_by(desc(AnomalyAlert.timestamp)).limit(limit).offset(offset)
+    if asset_code:
+        asset = db.scalar(select(Asset).where(Asset.code == asset_code))
+        if asset is None:
+            return []
+        stmt = stmt.where(AnomalyAlert.asset_id == asset.id)
+    if severity:
+        stmt = stmt.where(AnomalyAlert.severity == severity.upper())
+    if alert_type:
+        stmt = stmt.where(AnomalyAlert.alert_type == alert_type.upper())
+    if reviewed is not None:
+        stmt = stmt.where(AnomalyAlert.reviewed.is_(reviewed))
+
+    alerts = db.scalars(stmt).all()
+    results: list[AlertResponse] = []
+    for a in alerts:
+        a_code = a.asset.code if a.asset else "UNKNOWN"
+        m_ver = a.model_version.version if a.model_version else None
+        results.append(_serialize_alert(a, a_code, m_ver))
+    return results
+
+
+@app.patch("/api/v1/alerts/{alert_id}/review", response_model=AlertResponse, tags=["Alerts"])
+def review_alert(
+    alert_id: int,
+    payload: AlertReviewRequest,
+    db: Session = Depends(get_db),
+) -> AlertResponse:
+    """Record operator review and Human-in-the-Loop feedback (propagating labels to sensor_readings)."""
+    alert = db.get(AnomalyAlert, alert_id)
+    if alert is None:
+        raise HTTPException(status_code=404, detail=f"Alert {alert_id} not found.")
+
+    alert.reviewed = payload.reviewed
+    alert.operator_feedback = payload.operator_feedback
+
+    # Human-in-the-Loop: propagate confirmed fault / false alarm back to sensor_readings.true_label
+    if payload.operator_feedback in ("CONFIRMED_FAULT", "FALSE_ALARM"):
+        label_val = 1 if payload.operator_feedback == "CONFIRMED_FAULT" else 0
+        readings = db.scalars(
+            select(SensorReading).where(
+                SensorReading.asset_id == alert.asset_id,
+                SensorReading.timestamp == alert.timestamp,
+            )
+        ).all()
+        for r in readings:
+            r.true_label = label_val
+
+    db.commit()
+    db.refresh(alert)
+    return _serialize_alert(
+        alert,
+        alert.asset.code if alert.asset else "UNKNOWN",
+        alert.model_version.version if alert.model_version else None,
+    )
+
+
+@app.get("/api/v1/models", response_model=list[ModelVersionResponse], tags=["MLOps"])
+def list_models(
+    asset_code: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> list[ModelVersionResponse]:
+    """Return chronological model registry history and evaluation metrics."""
+    stmt = select(ModelVersion).order_by(desc(ModelVersion.trained_at))
+    if asset_code:
+        asset = db.scalar(select(Asset).where(Asset.code == asset_code))
+        if asset is None:
+            return []
+        stmt = stmt.where(ModelVersion.asset_id == asset.id)
+
+    models = db.scalars(stmt).all()
+    return [
+        ModelVersionResponse(
+            id=m.id,
+            asset_code=m.asset.code if m.asset else "UNKNOWN",
+            model_name=m.model_name,
+            algorithm=m.algorithm,
+            version=m.version,
+            is_active=m.is_active,
+            schema_hash=m.schema_hash,
+            metrics=json.loads(m.metrics_json),
+            artifact_path=m.artifact_path,
+            trained_at=m.trained_at,
+        )
+        for m in models
+    ]

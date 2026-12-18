@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+env/
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment & local databases
+.env
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Generated data & model artifacts
+data/synthetic/*.csv
+data/uploads/*
+!data/synthetic/.gitkeep
+!data/uploads/.gitkeep
+models/*.joblib
+models/*.json
+!models/.gitkeep
+
+# Markdown / AI-generated docs & assistant metadata
+*.md
+.gemini/
+.cursor/
+.copilot/
+.claude/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

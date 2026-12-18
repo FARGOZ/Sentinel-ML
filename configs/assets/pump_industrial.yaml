@@ -1,0 +1,59 @@
+# Sentinel-ML Asset Configuration: Industrial Centrifugal Pump
+# Low-frequency process telemetry (pre-aggregated RMS vibration, temperature, discharge pressure).
+
+asset:
+  code: "PUMP-01"
+  equipment_type: "Centrifugal Water Pump"
+  description: "Process cooling water centrifugal pump monitored every 5 minutes."
+
+sampling:
+  expected_interval_seconds: 300   # 5 minutes
+  max_gap_minutes: 30              # Reset rolling window if communication gap exceeds 30 min
+  startup_grace_minutes: 15        # Ignore ML anomalies for 15 min after equipment starts
+
+operating_state:
+  running_condition:
+    sensor: "pressure"
+    operator: ">"
+    value: 0.5                     # Pump is considered running when discharge pressure > 0.5 bar
+
+sensors:
+  - name: "temperature"
+    unit: "C"
+    physical_range: [0.0, 130.0]
+    flatline_max_repeats: 12
+    hard_thresholds:
+      warn_high: 80.0
+      crit_high: 95.0
+
+  - name: "vibration_rms"
+    unit: "mm/s"
+    physical_range: [0.0, 25.0]
+    flatline_max_repeats: 12
+    hard_thresholds:
+      warn_high: 4.5               # ISO 20816 Zone C reference
+      crit_high: 7.1               # ISO 20816 Zone D reference
+
+  - name: "pressure"
+    unit: "bar"
+    physical_range: [0.0, 15.0]
+    flatline_max_repeats: 12
+    hard_thresholds:
+      warn_low: 3.0
+      crit_low: 2.0
+      crit_high: 10.0
+
+features:
+  short_window_minutes: 60         # 1 hour rolling window
+  long_window_minutes: 360         # 6 hour rolling window for slow drift
+  min_samples_in_window: 6         # Minimum valid running samples before ML inference
+
+model:
+  mode: "isolation_forest"         # isolation_forest | random_forest
+  contamination: 0.02
+  n_estimators: 200
+  random_state: 42
+  severity_percentiles:
+    low: 95.0
+    medium: 98.0
+    high: 99.5
