@@ -28,6 +28,7 @@ class AppSettings(BaseSettings):
     api_host: str = Field(default="0.0.0.0", alias="API_HOST")
     api_port: int = Field(default=8000, alias="API_PORT")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    log_format: str = Field(default="text", alias="LOG_FORMAT")
     api_base_url: str = Field(default="http://localhost:8000", alias="API_BASE_URL")
     api_key: str | None = Field(default=None, alias="API_KEY")
 

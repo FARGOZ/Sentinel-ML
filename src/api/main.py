@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -12,8 +13,8 @@ from typing import Any
 import pandas as pd
 import yaml
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import HTMLResponse
-from sqlalchemy import desc, select, text
+from fastapi.responses import HTMLResponse, PlainTextResponse
+from sqlalchemy import desc, func, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
@@ -26,6 +27,8 @@ from src.core.config import (
     parse_asset_config_yaml,
 )
 from src.core.database import SessionLocal, get_db, init_db
+from src.core.logging_config import configure_logging
+from src.core.metrics import metrics_registry
 from src.core.notifications import dispatch_alert_webhook
 from src.core.reporting import render_executive_report_html
 from src.core.security import verify_api_key
@@ -76,6 +79,8 @@ def _sync_configured_assets(db: Session) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings = get_settings()
+    configure_logging(level=settings.log_level, log_format=settings.log_format)
     init_db()
     with SessionLocal() as db:
         _sync_configured_assets(db)
@@ -252,6 +257,22 @@ def health_check(db: Session = Depends(get_db)) -> HealthResponse:
     )
 
 
+@app.get("/metrics", response_class=PlainTextResponse, tags=["System"])
+def prometheus_metrics(db: Session = Depends(get_db)) -> PlainTextResponse:
+    """Expose Prometheus 0.0.4 operational and ML metrics for Grafana scraping."""
+    db_assets = int(db.scalar(select(func.count(Asset.id))) or 0)
+    db_alerts = int(db.scalar(select(func.count(AnomalyAlert.id))) or 0)
+    db_active_models = int(
+        db.scalar(select(func.count(ModelVersion.id)).where(ModelVersion.is_active.is_(True))) or 0
+    )
+    body = metrics_registry.render_prometheus(
+        db_assets=db_assets,
+        db_alerts=db_alerts,
+        db_active_models=db_active_models,
+    )
+    return PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+
 @app.get("/api/v1/assets", response_model=list[AssetSummary], tags=["Assets"], dependencies=[Depends(verify_api_key)])
 def list_assets(db: Session = Depends(get_db)) -> list[AssetSummary]:
     """List all YAML-configured assets and their currently active model versions."""
@@ -401,6 +422,7 @@ async def train_endpoint(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     mv = register_model_version(db, asset, result)
+    metrics_registry.record_training(cfg.asset.code, mv.algorithm)
     return TrainResponse(
         asset_code=cfg.asset.code,
         model_id=mv.id,
@@ -471,6 +493,7 @@ def retrain_from_db_endpoint(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     mv = register_model_version(db, asset, result)
+    metrics_registry.record_training(cfg.asset.code, mv.algorithm)
     return TrainResponse(
         asset_code=cfg.asset.code,
         model_id=mv.id,
@@ -494,6 +517,7 @@ def _execute_single_prediction(
     active_model: ModelVersion | None,
     db: Session,
 ) -> PredictResponse:
+    t0 = time.perf_counter()
     recent_df = _fetch_recent_window_df(db, asset.id, req.timestamp, cfg)
 
     if req.persist:
@@ -530,6 +554,7 @@ def _execute_single_prediction(
         db.commit()
         db.refresh(alert)
         alert_id = alert.id
+        metrics_registry.record_alert(outcome.asset_code, outcome.alert_type, outcome.severity)
 
         dispatch_alert_webhook(
             notif_cfg=cfg.notifications,
@@ -542,6 +567,7 @@ def _execute_single_prediction(
             timestamp_iso=outcome.timestamp.isoformat(),
         )
 
+    metrics_registry.record_prediction(outcome.asset_code, outcome.status, time.perf_counter() - t0)
     return PredictResponse(
         asset_code=outcome.asset_code,
         timestamp=outcome.timestamp,

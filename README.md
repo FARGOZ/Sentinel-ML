@@ -103,10 +103,14 @@ uvicorn src.api.main:app --reload --port 8000
 streamlit run src/ui/app.py --server.port 8501
 ```
 
-#### Option B — Docker Compose (2 Decoupled Containers)
+#### Option B — Docker Compose (2 Decoupled Containers + Optional PostgreSQL)
 
 ```bash
+# Default Plug & Play (SQLite WAL)
 docker compose up --build
+
+# Production profile with PostgreSQL 16
+DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel docker compose --profile postgres up --build
 ```
 
 * **Swagger / OpenAPI Docs:** `http://localhost:8000/docs`
@@ -179,6 +183,7 @@ model:
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/v1/health` | API status, DB connectivity, configured assets, active models |
+| `GET` | `/metrics` | Prometheus 0.0.4 metrics for Grafana scraping (latency, alerts, DB gauges) |
 | `GET` | `/api/v1/assets` | List all YAML-configured assets and active model versions |
 | `POST` | `/api/v1/assets` | Validate & save a new asset YAML configuration (No-Code Asset Builder) |
 | `GET` | `/api/v1/assets/{code}/readings` | Fetch recent wide-format telemetry for plotting |

@@ -6,10 +6,13 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: sqlite:////app/data/sentinel.db
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/sentinel.db}
       ASSET_CONFIG_DIR: /app/configs/assets
       MODELS_DIR: /app/models
       DATA_DIR: /app/data
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      API_KEY: ${API_KEY:-}
     volumes:
       - ./configs:/app/configs
       - ./data:/app/data
@@ -24,8 +27,33 @@ services:
       - "8501:8501"
     environment:
       API_BASE_URL: http://api:8000
+      API_KEY: ${API_KEY:-}
     volumes:
       - ./data:/app/data:ro
     depends_on:
       - api
     restart: unless-stopped
+
+  # Optional production PostgreSQL database:
+  # Run with: DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel docker compose --profile postgres up --build
+  postgres:
+    image: postgres:16-alpine
+    container_name: sentinel-ml-postgres
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sentinel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentinel}
+      POSTGRES_DB: ${POSTGRES_DB:-sentinel}
+    ports:
+      - "5432:5432"
+    volumes:
+      - sentinel_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sentinel} -d ${POSTGRES_DB:-sentinel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  sentinel_pgdata:
