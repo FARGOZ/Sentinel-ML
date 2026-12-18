@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -64,13 +66,31 @@ class _CachedModel:
 _MODEL_CACHE: dict[str, _CachedModel] = {}
 
 
-def load_model_bundle(artifact_path: str | Path) -> _CachedModel:
-    """Load and cache a serialized Sentinel-ML model bundle and its SHAP TreeExplainer."""
-    key = str(Path(artifact_path).resolve())
+def load_model_bundle(
+    artifact_path: str | Path,
+    allowed_dir: str | Path | None = None,
+    expected_sha256: str | None = None,
+) -> _CachedModel:
+    """Load and cache a serialized Sentinel-ML model bundle with path confinement & SHA-256 verification."""
+    path = Path(artifact_path).resolve()
+    if allowed_dir is not None:
+        base_dir = Path(allowed_dir).resolve()
+        if not path.is_relative_to(base_dir):
+            raise ValueError(f"Refusing to load model artifact outside allowed directory: {path}")
+
+    if not path.exists():
+        raise FileNotFoundError(f"Model artifact not found: {path}")
+
+    if expected_sha256:
+        actual_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        if not hmac.compare_digest(actual_sha256, expected_sha256):
+            raise ValueError(
+                f"Model artifact integrity check failed for {path.name} "
+                "(SHA-256 mismatch; refusing to deserialize)."
+            )
+
+    key = f"{path}:{expected_sha256 or ''}"
     if key not in _MODEL_CACHE:
-        path = Path(artifact_path)
-        if not path.exists():
-            raise FileNotFoundError(f"Model artifact not found: {path}")
         bundle = joblib.load(path)
         _MODEL_CACHE[key] = _CachedModel(bundle)
     return _MODEL_CACHE[key]
@@ -157,6 +177,8 @@ def predict_single(
     recent_history: pd.DataFrame,
     config: AssetConfig,
     artifact_path: str | Path | None = None,
+    allowed_models_dir: str | Path | None = None,
+    expected_sha256: str | None = None,
 ) -> PredictionOutcome:
     """Run 2-layer online inference for a single incoming reading using its recent time window."""
     ts_utc = pd.Timestamp(timestamp)
@@ -257,7 +279,11 @@ def predict_single(
             root_causes=[],
         )
 
-    cached = load_model_bundle(artifact_path)
+    cached = load_model_bundle(
+        artifact_path,
+        allowed_dir=allowed_models_dir,
+        expected_sha256=expected_sha256,
+    )
     expected_hash = config.compute_schema_hash()
     if cached.schema_hash != expected_hash:
         raise ValueError(

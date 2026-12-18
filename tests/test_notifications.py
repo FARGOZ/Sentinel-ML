@@ -35,8 +35,8 @@ def test_format_webhook_payloads_for_all_providers() -> None:
 
 
 def test_env_var_webhook_url_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MY_TEST_HOOK", "https://hooks.example.test/abc")
-    cfg = NotificationConfig(enabled=True, webhook_url="${MY_TEST_HOOK}")
+    monkeypatch.setenv("ALERT_TEST_HOOK", "https://hooks.example.test/abc")
+    cfg = NotificationConfig(enabled=True, webhook_url="${ALERT_TEST_HOOK}")
     assert resolve_webhook_url(cfg) == "https://hooks.example.test/abc"
 
 
@@ -69,7 +69,7 @@ def test_severity_gating_and_antiflood_cooldown(monkeypatch: pytest.MonkeyPatch)
     cfg = NotificationConfig(
         enabled=True,
         provider="generic",
-        webhook_url="https://hooks.example.test/sentinel",
+        webhook_url="https://93.184.216.34/sentinel",
         min_severity="MEDIUM",
         cooldown_seconds=300,
     )
@@ -113,7 +113,7 @@ def test_webhook_failure_is_fault_tolerant(monkeypatch: pytest.MonkeyPatch) -> N
             raise httpx.ConnectError("network unreachable")
 
     monkeypatch.setattr(httpx, "Client", FailingClient)
-    cfg = NotificationConfig(enabled=True, webhook_url="https://unreachable.invalid/hook")
+    cfg = NotificationConfig(enabled=True, webhook_url="https://93.184.216.34/hook")
     res = dispatch_alert_webhook(cfg, "PUMP-01", "THRESHOLD", "HIGH", 0.95, "Overtemp", [], "2026-12-17T10:00:00Z")
     assert res["sent"] is False
-    assert "delivery_error" in res["reason"]
+    assert res["reason"] == "delivery_error"

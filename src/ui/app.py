@@ -336,7 +336,7 @@ with tab_train:
                         for m in models
                     ]
                 )
-                st.dataframe(mdf, use_container_width=True, hide_index=True)
+                st.dataframe(mdf, width="stretch", hide_index=True)
             else:
                 st.info(t["no_models"])
         except Exception as exc:
@@ -370,7 +370,7 @@ with tab_monitor:
             )
         )
         fig_gauge.update_layout(height=230, margin={"l": 20, "r": 20, "t": 45, "b": 10})
-        gcol1.plotly_chart(fig_gauge, use_container_width=True)
+        gcol1.plotly_chart(fig_gauge, width="stretch")
 
         with gcol2:
             st.markdown(f"#### {t['ttt_title']}")
@@ -378,7 +378,7 @@ with tab_monitor:
             if not ttt_df.empty:
                 st.dataframe(
                     ttt_df[["sensor", "current_value", "unit", "slope_per_hour", "r_squared", "hours_to_critical", "status"]],
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
     except Exception:
@@ -422,7 +422,7 @@ with tab_monitor:
                 height=260,
                 margin={"l": 20, "r": 20, "t": 35, "b": 20},
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
     else:
         st.info(t["no_telemetry"])
 
@@ -484,8 +484,8 @@ with tab_explain:
                 labels={"contribution_pct": t["contrib_axis"], "sensor": "Sensor"},
             )
             fig_bar.update_layout(height=300, yaxis={"categoryorder": "total ascending"})
-            st.plotly_chart(fig_bar, use_container_width=True)
-            st.dataframe(cdf, use_container_width=True, hide_index=True)
+            st.plotly_chart(fig_bar, width="stretch")
+            st.dataframe(cdf, width="stretch", hide_index=True)
 
 # --- TAB 4: ALERT LOG & HUMAN-IN-THE-LOOP FEEDBACK ---
 with tab_alerts:
@@ -516,7 +516,7 @@ with tab_alerts:
             for a in filtered_alerts
         ]
         adf = pd.DataFrame(flat_rows)
-        st.dataframe(adf, use_container_width=True, hide_index=True)
+        st.dataframe(adf, width="stretch", hide_index=True)
 
         st.download_button(
             label=t["export_csv"],
@@ -574,8 +574,8 @@ with tab_drift:
             fig_psi.add_hline(y=0.10, line_dash="dash", line_color="orange", annotation_text="Moderate (0.10)")
             fig_psi.add_hline(y=0.25, line_dash="dash", line_color="red", annotation_text="Severe (0.25)")
             fig_psi.update_layout(height=320)
-            st.plotly_chart(fig_psi, use_container_width=True)
-            st.dataframe(ddf, use_container_width=True, hide_index=True)
+            st.plotly_chart(fig_psi, width="stretch")
+            st.dataframe(ddf, width="stretch", hide_index=True)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             st.info(t["drift_no_model"])
@@ -618,7 +618,7 @@ with tab_builder:
             {"name": "current", "unit": "A", "min_physical": 0.0, "max_physical": 100.0, "warn_high": 45.0, "crit_high": 55.0},
         ]
     )
-    edited_sensors = st.data_editor(default_sensors, num_rows="dynamic", use_container_width=True)
+    edited_sensors = st.data_editor(default_sensors, num_rows="dynamic", width="stretch")
 
     if st.button(t["builder_create_btn"]):
         sensors_payload = []

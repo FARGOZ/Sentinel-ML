@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import re
 import time
 from contextlib import asynccontextmanager
@@ -12,11 +13,13 @@ from typing import Any
 
 import pandas as pd
 import yaml
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from sqlalchemy import desc, func, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from src import __version__
 from src.core.config import (
@@ -31,7 +34,7 @@ from src.core.logging_config import configure_logging
 from src.core.metrics import metrics_registry
 from src.core.notifications import dispatch_alert_webhook
 from src.core.reporting import render_executive_report_html
-from src.core.security import verify_api_key
+from src.core.security import verify_admin_key, verify_ingest_key
 from src.ml.drift import evaluate_drift
 from src.ml.health import compute_asset_health_index, estimate_time_to_threshold
 from src.ml.predict import load_model_bundle, predict_single
@@ -77,10 +80,18 @@ def _sync_configured_assets(db: Session) -> None:
     db.commit()
 
 
+logger = logging.getLogger(__name__)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = get_settings()
     configure_logging(level=settings.log_level, log_format=settings.log_format)
+    if not settings.api_key:
+        logger.warning(
+            "Sentinel-ML starting WITHOUT API_KEY authentication (local Plug & Play mode). "
+            "Set API_KEY and INGEST_API_KEY in .env before exposing to a network."
+        )
     init_db()
     with SessionLocal() as db:
         _sync_configured_assets(db)
@@ -93,6 +104,27 @@ app = FastAPI(
     version=__version__,
     lifespan=lifespan,
 )
+
+_cors_origins = [o.strip() for o in get_settings().cors_origins.split(",") if o.strip()]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH"],
+        allow_headers=["Content-Type", "X-API-Key"],
+    )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path.endswith("/report"):
+        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+    return response
 
 
 def _get_or_create_asset(db: Session, cfg: AssetConfig) -> Asset:
@@ -116,6 +148,17 @@ def _get_active_model(db: Session, asset_id: int) -> ModelVersion | None:
         .where(ModelVersion.asset_id == asset_id, ModelVersion.is_active.is_(True))
         .order_by(desc(ModelVersion.trained_at))
     )
+
+
+def _extract_artifact_sha256(model_version: ModelVersion | None) -> str | None:
+    if model_version is None or not model_version.calibration_json:
+        return None
+    try:
+        cal = json.loads(model_version.calibration_json)
+        val = cal.get("artifact_sha256")
+        return str(val) if val else None
+    except Exception:
+        return None
 
 
 def _persist_wide_dataframe(db: Session, asset: Asset, df: pd.DataFrame, cfg: AssetConfig) -> int:
@@ -257,7 +300,7 @@ def health_check(db: Session = Depends(get_db)) -> HealthResponse:
     )
 
 
-@app.get("/metrics", response_class=PlainTextResponse, tags=["System"])
+@app.get("/metrics", response_class=PlainTextResponse, tags=["System"], dependencies=[Depends(verify_admin_key)])
 def prometheus_metrics(db: Session = Depends(get_db)) -> PlainTextResponse:
     """Expose Prometheus 0.0.4 operational and ML metrics for Grafana scraping."""
     db_assets = int(db.scalar(select(func.count(Asset.id))) or 0)
@@ -273,7 +316,7 @@ def prometheus_metrics(db: Session = Depends(get_db)) -> PlainTextResponse:
     return PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
-@app.get("/api/v1/assets", response_model=list[AssetSummary], tags=["Assets"], dependencies=[Depends(verify_api_key)])
+@app.get("/api/v1/assets", response_model=list[AssetSummary], tags=["Assets"], dependencies=[Depends(verify_admin_key)])
 def list_assets(db: Session = Depends(get_db)) -> list[AssetSummary]:
     """List all YAML-configured assets and their currently active model versions."""
     configs = load_all_asset_configs()
@@ -303,7 +346,7 @@ def list_assets(db: Session = Depends(get_db)) -> list[AssetSummary]:
     response_model=AssetSummary,
     status_code=201,
     tags=["Assets"],
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(verify_admin_key)],
 )
 def create_asset_config(
     cfg: AssetConfig,
@@ -338,7 +381,7 @@ def create_asset_config(
     )
 
 
-@app.get("/api/v1/assets/{asset_code}/readings", tags=["Assets"], dependencies=[Depends(verify_api_key)])
+@app.get("/api/v1/assets/{asset_code}/readings", tags=["Assets"], dependencies=[Depends(verify_admin_key)])
 def get_asset_readings(
     asset_code: str,
     limit: int = Query(default=500, ge=1, le=5000),
@@ -379,7 +422,7 @@ def get_asset_readings(
     return [by_ts[k] for k in sorted(by_ts.keys())]
 
 
-@app.post("/api/v1/train", response_model=TrainResponse, tags=["ML"], dependencies=[Depends(verify_api_key)])
+@app.post("/api/v1/train", response_model=TrainResponse, tags=["ML"], dependencies=[Depends(verify_admin_key)])
 async def train_endpoint(
     file: UploadFile = File(..., description="Historical telemetry CSV file."),
     asset_code: str | None = Form(default=None, description="Configured asset code (e.g. PUMP-01)."),
@@ -387,11 +430,16 @@ async def train_endpoint(
     config_yaml: UploadFile | None = File(default=None, description="Optional custom asset YAML."),
     db: Session = Depends(get_db),
 ) -> TrainResponse:
-    """Ingest a historical CSV, train a new model version (IF or RF), and promote it as active."""
+    """Ingest a historical CSV (size-capped), train a new model in a threadpool, and promote it."""
+    settings = get_settings()
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+
     if config_yaml is not None:
-        raw_yaml = (await config_yaml.read()).decode("utf-8")
+        raw_yaml_bytes = await config_yaml.read(1024 * 1024 + 1)
+        if len(raw_yaml_bytes) > 1024 * 1024:
+            raise HTTPException(status_code=413, detail="YAML configuration exceeds 1 MB limit.")
         try:
-            cfg = parse_asset_config_yaml(raw_yaml)
+            cfg = parse_asset_config_yaml(raw_yaml_bytes.decode("utf-8"))
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"Invalid YAML configuration: {exc}") from exc
     elif asset_code:
@@ -401,10 +449,19 @@ async def train_endpoint(
     else:
         raise HTTPException(status_code=422, detail="Provide either 'asset_code' or 'config_yaml'.")
 
-    raw_csv = await file.read()
-    try:
+    raw_csv = await file.read(max_bytes + 1)
+    if len(raw_csv) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"CSV upload exceeds maximum allowed size of {settings.max_upload_mb} MB.",
+        )
+
+    def _parse_and_normalize() -> pd.DataFrame:
         df = pd.read_csv(io.BytesIO(raw_csv))
-        normalized = normalize_telemetry_dataframe(df, cfg)
+        return normalize_telemetry_dataframe(df, cfg)
+
+    try:
+        normalized = await run_in_threadpool(_parse_and_normalize)
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Invalid telemetry CSV: {exc}") from exc
 
@@ -412,11 +469,12 @@ async def train_endpoint(
     _persist_wide_dataframe(db, asset, normalized, cfg)
 
     try:
-        result = train_model(
+        result = await run_in_threadpool(
+            train_model,
             normalized,
             cfg,
-            models_dir=get_settings().models_dir,
-            mode_override=mode,
+            settings.models_dir,
+            mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -439,13 +497,14 @@ async def train_endpoint(
     )
 
 
-@app.post("/api/v1/assets/{asset_code}/retrain-from-db", response_model=TrainResponse, tags=["ML"], dependencies=[Depends(verify_api_key)])
+@app.post("/api/v1/assets/{asset_code}/retrain-from-db", response_model=TrainResponse, tags=["ML"], dependencies=[Depends(verify_admin_key)])
 def retrain_from_db_endpoint(
     asset_code: str,
     mode: str | None = Query(default=None, description="Optional override: isolation_forest | random_forest."),
     db: Session = Depends(get_db),
 ) -> TrainResponse:
     """Retrain and promote a new model version directly from stored SQL telemetry and operator feedback."""
+    settings = get_settings()
     cfg = get_asset_config_by_code(asset_code)
     if cfg is None:
         raise HTTPException(status_code=404, detail=f"Asset config '{asset_code}' not found.")
@@ -462,8 +521,10 @@ def retrain_from_db_endpoint(
             SensorReading.true_label,
         )
         .where(SensorReading.asset_id == asset.id)
-        .order_by(SensorReading.timestamp)
+        .order_by(desc(SensorReading.timestamp))
+        .limit(settings.max_retrain_rows)
     ).all()
+    rows.reverse()
 
     if not rows:
         raise HTTPException(status_code=422, detail=f"No telemetry stored in database for '{asset_code}'.")
@@ -532,6 +593,8 @@ def _execute_single_prediction(
             recent_history=recent_df,
             config=cfg,
             artifact_path=active_model.artifact_path if active_model else None,
+            allowed_models_dir=get_settings().models_dir,
+            expected_sha256=_extract_artifact_sha256(active_model),
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -583,7 +646,7 @@ def _execute_single_prediction(
     )
 
 
-@app.post("/api/v1/predict", response_model=PredictResponse, tags=["ML"], dependencies=[Depends(verify_api_key)])
+@app.post("/api/v1/predict", response_model=PredictResponse, tags=["ML"], dependencies=[Depends(verify_ingest_key)])
 def predict_endpoint(req: PredictRequest, db: Session = Depends(get_db)) -> PredictResponse:
     """Evaluate a single timestamped telemetry reading using 2-layer detection + SHAP explainability."""
     cfg = get_asset_config_by_code(req.asset_code)
@@ -595,7 +658,7 @@ def predict_endpoint(req: PredictRequest, db: Session = Depends(get_db)) -> Pred
     return _execute_single_prediction(req, cfg, asset, active_model, db)
 
 
-@app.post("/api/v1/predict/batch", response_model=list[PredictResponse], tags=["ML"], dependencies=[Depends(verify_api_key)])
+@app.post("/api/v1/predict/batch", response_model=list[PredictResponse], tags=["ML"], dependencies=[Depends(verify_ingest_key)])
 def predict_batch_endpoint(req: BatchPredictRequest, db: Session = Depends(get_db)) -> list[PredictResponse]:
     """Evaluate a chronological batch of telemetry readings for one asset."""
     cfg = get_asset_config_by_code(req.asset_code)
@@ -608,7 +671,7 @@ def predict_batch_endpoint(req: BatchPredictRequest, db: Session = Depends(get_d
     return [_execute_single_prediction(item, cfg, asset, active_model, db) for item in ordered]
 
 
-@app.get("/api/v1/alerts", response_model=list[AlertResponse], tags=["Alerts"], dependencies=[Depends(verify_api_key)])
+@app.get("/api/v1/alerts", response_model=list[AlertResponse], tags=["Alerts"], dependencies=[Depends(verify_admin_key)])
 def list_alerts(
     asset_code: str | None = Query(default=None),
     severity: str | None = Query(default=None),
@@ -641,7 +704,7 @@ def list_alerts(
     return results
 
 
-@app.patch("/api/v1/alerts/{alert_id}/review", response_model=AlertResponse, tags=["Alerts"], dependencies=[Depends(verify_api_key)])
+@app.patch("/api/v1/alerts/{alert_id}/review", response_model=AlertResponse, tags=["Alerts"], dependencies=[Depends(verify_admin_key)])
 def review_alert(
     alert_id: int,
     payload: AlertReviewRequest,
@@ -676,7 +739,7 @@ def review_alert(
     )
 
 
-@app.get("/api/v1/models", response_model=list[ModelVersionResponse], tags=["MLOps"], dependencies=[Depends(verify_api_key)])
+@app.get("/api/v1/models", response_model=list[ModelVersionResponse], tags=["MLOps"], dependencies=[Depends(verify_admin_key)])
 def list_models(
     asset_code: str | None = Query(default=None),
     db: Session = Depends(get_db),
@@ -707,7 +770,7 @@ def list_models(
     ]
 
 
-@app.get("/api/v1/assets/{asset_code}/drift", response_model=DriftReportResponse, tags=["MLOps"], dependencies=[Depends(verify_api_key)])
+@app.get("/api/v1/assets/{asset_code}/drift", response_model=DriftReportResponse, tags=["MLOps"], dependencies=[Depends(verify_admin_key)])
 def get_asset_drift(
     asset_code: str,
     window_hours: int = Query(default=24, ge=1, le=720),
@@ -726,7 +789,11 @@ def get_asset_drift(
     if active_model is None:
         raise HTTPException(status_code=404, detail=f"No active trained model found for '{asset_code}'.")
 
-    cached = load_model_bundle(active_model.artifact_path)
+    cached = load_model_bundle(
+        active_model.artifact_path,
+        allowed_dir=get_settings().models_dir,
+        expected_sha256=_extract_artifact_sha256(active_model),
+    )
     reference_profile = cached.bundle.get("reference_profile")
     if not reference_profile:
         raise HTTPException(
@@ -774,7 +841,7 @@ def get_asset_drift(
     )
 
 
-@app.post("/api/v1/assets/{asset_code}/test-webhook", tags=["Alerts"], dependencies=[Depends(verify_api_key)])
+@app.post("/api/v1/assets/{asset_code}/test-webhook", tags=["Alerts"], dependencies=[Depends(verify_admin_key)])
 def test_asset_webhook(asset_code: str) -> dict[str, Any]:
     """Send a synthetic test alert to the configured webhook for this asset (bypasses cooldown)."""
     cfg = get_asset_config_by_code(asset_code)
@@ -799,7 +866,7 @@ def test_asset_webhook(asset_code: str) -> dict[str, Any]:
     "/api/v1/assets/{asset_code}/health-index",
     response_model=AssetHealthResponse,
     tags=["MLOps"],
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(verify_admin_key)],
 )
 def get_asset_health_index(
     asset_code: str,
@@ -878,7 +945,11 @@ def get_asset_health_index(
         active_model = _get_active_model(db, asset.id)
         if active_model is not None and not running_df.empty:
             try:
-                cached = load_model_bundle(active_model.artifact_path)
+                cached = load_model_bundle(
+        active_model.artifact_path,
+        allowed_dir=get_settings().models_dir,
+        expected_sha256=_extract_artifact_sha256(active_model),
+    )
                 ref_profile = cached.bundle.get("reference_profile")
                 if ref_profile:
                     drift_status = evaluate_drift(running_df, ref_profile, cfg)["overall_status"]
@@ -904,7 +975,7 @@ def get_asset_health_index(
     "/api/v1/assets/{asset_code}/report",
     response_class=HTMLResponse,
     tags=["MLOps"],
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(verify_admin_key)],
 )
 def get_asset_shift_report(
     asset_code: str,

@@ -31,6 +31,11 @@ class AppSettings(BaseSettings):
     log_format: str = Field(default="text", alias="LOG_FORMAT")
     api_base_url: str = Field(default="http://localhost:8000", alias="API_BASE_URL")
     api_key: str | None = Field(default=None, alias="API_KEY")
+    ingest_api_key: str | None = Field(default=None, alias="INGEST_API_KEY")
+    max_upload_mb: int = Field(default=25, ge=1, le=500, alias="MAX_UPLOAD_MB")
+    max_retrain_rows: int = Field(default=50000, ge=100, le=1000000, alias="MAX_RETRAIN_ROWS")
+    allow_private_webhooks: bool = Field(default=False, alias="ALLOW_PRIVATE_WEBHOOKS")
+    cors_origins: str = Field(default="", alias="CORS_ORIGINS")
 
 
 class AssetIdentity(BaseModel):

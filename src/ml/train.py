@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -257,6 +258,8 @@ def train_model(
         "trained_at": trained_at.isoformat(),
     }
     joblib.dump(bundle, artifact_path)
+    artifact_sha256 = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+    calibration["artifact_sha256"] = artifact_sha256
 
     metadata = {
         "asset_code": config.asset.code,
@@ -264,6 +267,7 @@ def train_model(
         "algorithm": algorithm,
         "version": ver,
         "schema_hash": schema_hash,
+        "artifact_sha256": artifact_sha256,
         "feature_names": feature_names,
         "calibration": calibration,
         "baseline_stats": baseline_stats,

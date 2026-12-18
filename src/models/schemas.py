@@ -56,10 +56,10 @@ class PredictRequest(BaseModel):
 
 
 class BatchPredictRequest(BaseModel):
-    """Chronological batch of telemetry readings for a single asset."""
+    """Chronological batch of telemetry readings for a single asset (capped at 1000 per request)."""
 
     asset_code: str = Field(..., min_length=1, max_length=60)
-    records: list[PredictRequest] = Field(..., min_length=1)
+    records: list[PredictRequest] = Field(..., min_length=1, max_length=1000)
 
 
 class PredictResponse(BaseModel):
